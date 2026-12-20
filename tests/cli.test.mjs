@@ -1,0 +1,377 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { VERSION } from '../skills/usta/scripts/delegate.mjs';
+
+const local = file => fileURLToPath(new URL(file, import.meta.url));
+const delegate = local('../skills/usta/scripts/delegate.mjs');
+const codex = local('./fixtures/codex.mjs');
+const agy = local('./fixtures/agy.mjs');
+const done = 'STATUS: DONE\nAll checks passed.';
+const previousLog = '- earlier run\n';
+const read = file => fs.readFileSync(file, 'utf8');
+const json = file => JSON.parse(read(file));
+
+function project(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usta-tests-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const work = path.join(root, 'work tree');
+  const relative = '.usta/runs/01-test';
+  const run = path.join(work, relative);
+  const artifact = file => path.join(run, file);
+  const log = path.join(work, '.usta', 'log.md');
+  const argv = path.join(root, 'argv.json');
+
+  // Keep the caller's Git index, config, hooks and agent overrides out of these runs.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(GIT_|FAKE_)/i.test(key)) delete env[key];
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'empty.gitconfig'),
+    USTA_CODEX_BIN: codex, USTA_AGY_BIN: agy, FAKE_ARGV: argv, FAKE_REPORT: done,
+  });
+  fs.mkdirSync(work);
+  const git = (...args) => execFileSync('git', args, { cwd: work, env, windowsHide: true });
+  git('init', '-q');
+  fs.writeFileSync(path.join(work, '.gitignore'), '.usta/\n');
+  fs.writeFileSync(path.join(work, 'tracked.txt'), 'original\n');
+  fs.writeFileSync(path.join(work, 'existing.txt'), 'original\n');
+  git('add', '.');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial');
+
+  fs.mkdirSync(run, { recursive: true });
+  fs.writeFileSync(artifact('task.md'), 'Work only in the test project.\n');
+  fs.writeFileSync(log, previousLog);
+
+  function invoke(agent, flags = [], fake = {}) {
+    // The caller is outside the repo, so relative --run-dir must resolve against --work-dir.
+    const args = [delegate, '--agent', agent, '--work-dir', work, '--run-dir', relative, ...flags];
+    return spawnSync(process.execPath, args, {
+      cwd: root, encoding: 'utf8', env: { ...env, ...fake }, timeout: 8_000, windowsHide: true,
+    });
+  }
+
+  function check(result, {
+    agent = 'codex', access = 'read', model = null, effort = null,
+    status = 'DONE', code = 0, exit = 0, timedOut = false, quota = null,
+    report = done, changes = [], gitChecked = true, asJson = false,
+  } = {}) {
+    assert.ifError(result.error);
+    assert.equal(result.status, code, result.stderr + result.stdout);
+    assert.equal(result.stderr, '');
+    const text = read(artifact('report.md'));
+    if (report instanceof RegExp) assert.match(text, report);
+    else assert.equal(text, report);
+    const meta = json(artifact('meta.json'));
+    assert.equal(new Date(meta.when).toISOString(), meta.when);
+    assert.ok(Number.isFinite(meta.minutes) && meta.minutes >= 0);
+    if (quota) assert.match(meta.quota, quota);
+    if (timedOut) assert.notEqual(meta.exit, 0);
+    assert.deepEqual(meta, {
+      agent, access, model, effort, version: VERSION, platform: process.platform,
+      status, code, exit: timedOut ? meta.exit : exit, timedOut, quota: quota ? meta.quota : null,
+      gitChecked, changed: changes.length, when: meta.when, minutes: meta.minutes,
+    });
+    const statusLine = status === 'UNKNOWN' ? 'STATUS: (not stated)' : text.split('\n')[0];
+    const summary = result.stdout.trimEnd();
+    if (asJson) {
+      const { changedList, runDir, statusLine: line, stderrTail, ...fields } = JSON.parse(summary);
+      assert.deepEqual(fields, meta);
+      assert.equal(runDir, run);
+      assert.equal(line, statusLine);
+      assert.deepEqual(changedList, changes);
+      assert.deepEqual(stderrTail, read(artifact('stderr.log')).trim().split(/\r?\n/).slice(-5));
+    } else {
+      const lines = summary.split(/\r?\n/);
+      assert.ok(lines[0].startsWith(`[${agent}] code=${code} exit=${meta.exit} timedOut=${timedOut} `), summary);
+      assert.equal(lines[1], statusLine);
+      assert.ok(lines.includes(`changed entries: ${changes.length}`));
+      for (const entry of changes) assert.ok(lines.includes('  ' + entry));
+      if (quota) assert.ok(lines.includes(`QUOTA/AUTH: ${meta.quota} Stop using this agent for the session; tell the user.`));
+      assert.equal(lines.some(line => line.startsWith('WARNING: no git snapshot')), !gitChecked);
+      assert.equal(lines.at(-1), 'run dir: ' + run);
+    }
+
+    if (gitChecked) {
+      const diff = read(artifact('diff-stat.txt'));
+      assert.ok(diff.endsWith('\n--- new/changed vs. before run ---\n' + changes.join('\n') + '\n'), diff);
+      for (const entry of changes) assert.ok(read(artifact('git-after.txt')).split('\n').includes(entry));
+    } else {
+      for (const name of ['git-before.txt', 'git-after.txt', 'diff-stat.txt']) {
+        assert.equal(fs.existsSync(artifact(name)), false, name);
+      }
+    }
+    const label = `${agent} ${model || 'default'}/${effort || 'default'} ${access}`;
+    assert.equal(read(log), previousLog +
+      `- ${meta.when} | 01-test | ${label} | ${status} | exit ${code} | ${meta.minutes} min | ${changes.length} changed\n`);
+    return json(argv);
+  }
+
+  return { root, work, run, artifact, invoke, check };
+}
+
+test('Codex defaults to read-only and receives absolute paths with spaces', t => {
+  const p = project(t);
+  const args = p.check(p.invoke('codex'));
+  assert.deepEqual(args.slice(0, -1), [
+    'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-o', p.artifact('report.md'),
+  ]);
+  assert.ok(args.at(-1).includes(p.artifact('task.md')));
+  assert.equal(read(p.artifact('stdout.log')), done + '\n');
+  assert.equal(read(p.artifact('stderr.log')), '');
+  assert.equal(fs.existsSync(p.artifact('agy-settings.json')), false);
+});
+
+test('Codex write forwards model and effort and scopes JSON changes to this run', t => {
+  const p = project(t);
+  fs.writeFileSync(path.join(p.work, 'existing.txt'), 'local edits\n');
+  fs.writeFileSync(path.join(p.work, 'untracked.txt'), 'untracked\n');
+  const result = p.invoke('codex', [
+    '--access', 'write', '--model', 'test-model', '--effort', 'xhigh', '--json',
+  ], { FAKE_FILE: 'tracked.txt' });
+  const args = p.check(result, {
+    access: 'write', model: 'test-model', effort: 'xhigh', changes: [' M tracked.txt'], asJson: true,
+  });
+  assert.deepEqual(args.slice(0, -1), [
+    'exec', '--skip-git-repo-check', '--sandbox', 'workspace-write', '-m', 'test-model',
+    '-c', 'model_reasoning_effort=xhigh', '-o', p.artifact('report.md'),
+  ]);
+  assert.equal(read(p.artifact('git-before.txt')), ' M existing.txt\n?? untracked.txt\n');
+  assert.match(read(p.artifact('diff-stat.txt')), /tracked\.txt\s+\|/);
+  assert.doesNotMatch(result.stdout, /existing\.txt|untracked\.txt/);
+});
+
+test('summary lists newly created files and excludes unrelated local work', t => {
+  const p = project(t);
+  fs.writeFileSync(path.join(p.work, 'existing.txt'), 'unrelated edit\n');
+  const result = p.invoke('codex', ['--access', 'write'], { FAKE_FILE: 'new.txt' });
+  p.check(result, { access: 'write', changes: ['?? new.txt'] });
+  assert.doesNotMatch(result.stdout, /existing\.txt/);
+});
+
+test('the diff stat excludes unrelated edits from before the run', {
+  todo: 'BUG: the raw diff stat includes pre-existing changes omitted from the scoped list',
+}, t => {
+  const p = project(t);
+  fs.writeFileSync(path.join(p.work, 'existing.txt'), 'unrelated edit\n');
+  const result = p.invoke('codex', ['--access', 'write'], { FAKE_FILE: 'tracked.txt' });
+  p.check(result, { access: 'write', changes: [' M tracked.txt'] });
+  assert.doesNotMatch(read(p.artifact('diff-stat.txt')), /existing\.txt/);
+});
+
+test('an agent edit to an already modified file still counts as a change', {
+  todo: 'BUG: comparing porcelain status lines misses edits when the status stays the same',
+}, t => {
+  const p = project(t);
+  fs.writeFileSync(path.join(p.work, 'tracked.txt'), 'first edit\n');
+  const result = p.invoke('codex', ['--access', 'write'], { FAKE_FILE: 'tracked.txt' });
+  assert.equal(read(path.join(p.work, 'tracked.txt')), 'edited by the agent\n');
+  p.check(result, { access: 'write', changes: [' M tracked.txt'] });
+});
+
+for (const [access, mode] of [['read', 'plan'], ['write', 'accept-edits']]) {
+  test(`agy ${mode} grants both directories and limits commands to write mode`, t => {
+    const p = project(t);
+    const regex = '^npm (test|run lint)$';
+    const result = p.invoke('agy', [
+      '--access', access, '--model', 'model-a', '--effort', 'high', '--allow-commands', regex,
+    ]);
+    const args = p.check(result, { agent: 'agy', access, model: 'model-a', effort: 'high' });
+    const settings = p.artifact('agy-settings.json');
+    assert.equal(args[0], '-p');
+    assert.ok(args[1].includes(p.artifact('task.md')));
+    assert.deepEqual(args.slice(2), [
+      '--mode', mode, '--output-format', 'json', '--settings', settings,
+      '--model', 'model-a', '--effort', 'high',
+    ]);
+    const allow = [`read_file(${p.work})`, `read_file(${p.run})`];
+    if (access === 'write') {
+      allow.push(`command(regex:${regex})`);
+      assert.ok(args[1].includes(regex));
+    } else {
+      assert.match(args[1], /Shell commands are refused/);
+      assert.ok(!args[1].includes(regex));
+    }
+    assert.deepEqual(json(settings), { permissions: { allow } });
+    assert.deepEqual(json(p.artifact('stdout.log')), { response: done });
+  });
+}
+
+test('agy empty response names denied actions and reports BLOCKED', t => {
+  const p = project(t);
+  const envelope = { response: '', denied_actions: [
+    { display_name: 'Read config', action: 'read_file' }, { action: 'run_command' },
+  ] };
+  const result = p.invoke('agy', [], { FAKE_ENVELOPE: JSON.stringify(envelope) });
+  p.check(result, {
+    agent: 'agy', status: 'BLOCKED', code: 2,
+    report: /^STATUS: BLOCKED\n.*empty answer.*Denied actions: Read config, run_command\./,
+  });
+  assert.deepEqual(json(p.artifact('stdout.log')), envelope);
+});
+
+test('agy structured errors become a BLOCKED report', t => {
+  const p = project(t);
+  const error = { message: 'Model unavailable', code: 400 };
+  const result = p.invoke('agy', [], { FAKE_ENVELOPE: JSON.stringify({ error }) });
+  p.check(result, {
+    agent: 'agy', status: 'BLOCKED', code: 2, report: 'STATUS: BLOCKED\nAGY ERROR: ' + JSON.stringify(error),
+  });
+});
+
+const missingReport = /^STATUS: BLOCKED\nNo final report produced/;
+
+test('missing Codex output cannot reuse a stale report', t => {
+  const p = project(t);
+  fs.writeFileSync(p.artifact('report.md'), done);
+  const result = p.invoke('codex', [], { FAKE_REPORT: undefined });
+  p.check(result, { code: 2, status: 'BLOCKED', report: missingReport });
+});
+
+for (const [report, status, code] of [
+  ['**STATUS:** PARTIAL\nOne item left.', 'PARTIAL', 0],
+  ['STATUS: BLOCKED\nNeed input.', 'BLOCKED', 2],
+  ['No status was supplied.', 'UNKNOWN', 2],
+]) {
+  test(`Codex ${status} report gives exit ${code}`, t => {
+    const p = project(t);
+    const result = p.invoke('codex', [], { FAKE_REPORT: report });
+    p.check(result, { report, status, code });
+  });
+}
+
+test('nonzero exit takes precedence over missing report and shows only the stderr tail', t => {
+  const p = project(t);
+  const stderr = 'first\nsecond\nthird\nfourth\nfifth\nsixth\n';
+  const result = p.invoke('codex', [], { FAKE_EXIT: '17', FAKE_STDERR: stderr, FAKE_REPORT: undefined });
+  p.check(result, { exit: 17, code: 17, status: 'BLOCKED', report: missingReport });
+  assert.equal(read(p.artifact('stderr.log')), stderr);
+  assert.doesNotMatch(result.stdout, /first/);
+  assert.match(result.stdout, /--- stderr \(last 5 lines\) ---\nsecond\nthird\nfourth\nfifth\nsixth\n/);
+});
+
+test('agy exit 3 reports quota exhaustion even with a response', t => {
+  const p = project(t);
+  const result = p.invoke('agy', [], { FAKE_EXIT: '3' });
+  p.check(result, { agent: 'agy', exit: 3, code: 3, quota: /agy quota exhausted/ });
+});
+
+test('Codex usage limit on stderr overrides the original exit and missing report', t => {
+  const p = project(t);
+  const result = p.invoke('codex', [], {
+    FAKE_EXIT: '1', FAKE_STDERR: 'usage limit reached\n', FAKE_REPORT: undefined,
+  });
+  p.check(result, { exit: 1, code: 3, quota: /codex usage limit/, status: 'BLOCKED', report: missingReport });
+  assert.equal(read(p.artifact('stderr.log')), 'usage limit reached\n');
+});
+
+test('non-Git work directory warns about unchecked scope and still records the run', t => {
+  const p = project(t);
+  fs.renameSync(path.join(p.work, '.git'), path.join(p.root, 'detached-git-dir'));
+  const result = p.invoke('codex');
+  p.check(result, { gitChecked: false });
+  assert.match(result.stdout, /^WARNING: .*scope was NOT checked/m);
+});
+
+function snapshot(dir) {
+  return Object.fromEntries(fs.readdirSync(dir, { withFileTypes: true }).map(entry => {
+    const file = path.join(dir, entry.name);
+    return [entry.name, entry.isDirectory() ? snapshot(file) : fs.readFileSync(file)];
+  }));
+}
+
+test('dry-run prints the agy launch plan without invoking it or changing any files', t => {
+  const p = project(t);
+  const before = snapshot(p.root);
+  const result = p.invoke('agy', ['--dry-run'], { FAKE_FILE: 'unexpected.txt' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  const plan = JSON.parse(result.stdout);
+  assert.equal(plan.dryRun, true);
+  assert.equal(plan.cmd, process.execPath);
+  assert.equal(plan.args[0], agy);
+  assert.ok(plan.args.includes(p.artifact('agy-settings.json')));
+  assert.deepEqual(plan.settings.permissions.allow, [`read_file(${p.work})`, `read_file(${p.run})`]);
+  assert.deepEqual(snapshot(p.root), before);
+});
+
+for (const [flags, reason] of [
+  [['--access', 'invalid'], /--access must be read or write/],
+  [['--run-dir', 'no-such-run'], /brief not found/],
+]) {
+  test(`usage error ${flags.join(' ')} exits 64 before invoking an agent`, t => {
+    const p = project(t);
+    const before = snapshot(p.root);
+    const result = p.invoke('codex', flags);
+    assert.equal(result.status, 64);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, reason);
+    assert.match(result.stderr, /usage: node delegate\.mjs/);
+    assert.deepEqual(snapshot(p.root), before);
+  });
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    // On Linux a killed orphan can remain a zombie until PID 1 reaps it.
+    if (process.platform === 'linux' && /^State:\s+Z/m.test(read(`/proc/${pid}/status`))) return false;
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH' || error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+test('timeout takes priority over a late exit and writes exit 124 to the run artifacts', t => {
+  const p = project(t);
+  const result = p.invoke('codex', ['--timeout-min', '0.02'], { FAKE_DELAY: '2000', FAKE_EXIT: '9' });
+  p.check(result, { code: 124, timedOut: true, status: 'BLOCKED', report: missingReport });
+});
+
+// Probe a disposable process because Windows can clean up the entire job when
+// our outer watchdog stops delegate, even when delegate itself failed to do so.
+function windowsDeniesTaskkill() {
+  if (process.platform !== 'win32') return false;
+  const probe = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], {
+    stdio: 'ignore', windowsHide: true,
+  });
+  try {
+    const result = spawnSync('taskkill', ['/T', '/F', '/PID', String(probe.pid)], {
+      encoding: 'utf8', windowsHide: true, timeout: 3000,
+    });
+    return result.status === 1 && /access (is )?denied/i.test(result.stderr);
+  } finally {
+    probe.kill();
+  }
+}
+
+test('timeout kills both the agent and its child and exits 124', {
+  todo: windowsDeniesTaskkill() && 'BUG: delegate waits indefinitely when Windows denies taskkill /T',
+}, async t => {
+  const p = project(t);
+  const prefix = path.join(p.root, 'pid');
+  const pidFiles = [prefix + '.parent', prefix + '.child'];
+  try {
+    const result = p.invoke('codex', ['--timeout-min', '0.02'], { FAKE_SLEEP: prefix });
+    const pids = pidFiles.map(file => Number(read(file)));
+    assert.ok(pids.every(pid => Number.isInteger(pid) && pid > 0));
+    assert.notEqual(pids[0], pids[1]);
+    p.check(result, { code: 124, timedOut: true, status: 'BLOCKED', report: missingReport });
+    for (let i = 0; i < 40 && pids.some(alive); i++) await delay(50);
+    assert.deepEqual(pids.filter(alive), [], 'surviving fixture PIDs');
+  } finally {
+    // A failed regression test must not leave the sleeper running.
+    for (const file of pidFiles) {
+      if (!fs.existsSync(file)) continue;
+      const pid = Number(read(file));
+      if (Number.isInteger(pid) && pid > 0 && alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  }
+});
