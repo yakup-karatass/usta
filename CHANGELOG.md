@@ -7,6 +7,11 @@
 - `preflight.mjs`: agy quota (`agy usage`), path-length warning, missing-binary vs sign-in distinction.
 - Skill: "Use when / Not for" description, license and compatibility metadata, role presets, contract template, skill radar, model registry seed.
 - Packaging: Claude Code plugin + marketplace manifests, MIT license, packaging tests, trigger eval set.
+- Every prompt demands an exact `STATUS:` first line; the parser also reads headings and review verdicts (5 of 9 runs in one night had been misread).
+- `meta.json` records token usage (Codex total, agy input/output/total); `report.mjs` shows it.
+- Briefs: never bend the contract to pass a test; DECISIONS section; install dependencies in fresh worktrees.
+- Playbooks: ground truth + EKF for robotics, typed stubs for parallel UI/core work, test hooks for games, worktree pitfalls.
+- Verified on Windows (Node 24) and Linux (Node 18): 86 tests.
 - PowerShell scripts removed: Node scripts run on Windows, macOS and Linux.
 
 ## 2.0.0 – 2026-12-20
