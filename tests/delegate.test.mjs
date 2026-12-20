@@ -159,3 +159,13 @@ test('findStatusLine and parseStatus handle the formats agents actually write', 
   assert.equal(st('Created the artwork.\n- a.png'), 'UNKNOWN');
   assert.equal(st('intro\n**STATUS:** PARTIAL'), 'PARTIAL');
 });
+
+test('extractTokens reads Codex totals in any locale and agy usage', async () => {
+  const { extractTokens } = await import('../skills/usta/scripts/delegate.mjs');
+  assert.deepEqual(extractTokens('codex', '', 'x\ntokens used\n80.130\n'), { input: null, output: null, total: 80130 });
+  assert.equal(extractTokens('codex', '', 'tokens used: 1,234,567').total, 1234567);
+  assert.equal(extractTokens('codex', '', 'no usage here'), null);
+  const agy = JSON.stringify({ response: 'STATUS: DONE', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } });
+  assert.deepEqual(extractTokens('agy', agy, ''), { input: 10, output: 5, total: 15 });
+  assert.equal(extractTokens('agy', 'not json', ''), null);
+});

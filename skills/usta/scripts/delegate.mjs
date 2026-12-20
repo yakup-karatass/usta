@@ -241,6 +241,27 @@ export function extractSessionId(agent, stdout, stderr) {
   return (stdout.match(/"conversation_id"\s*:\s*"([^"]+)"/) || [])[1] || null;
 }
 
+/** Token usage. Codex prints "tokens used" then a total with locale grouping (80,130 / 80.130); agy's JSON has a usage object. */
+export function extractTokens(agent, stdout, stderr) {
+  if (agent === 'codex') {
+    const m = String(stderr).match(/tokens used\s*[:\r\n]*\s*([\d][\d.,\u00a0\u202f ]*)/i);
+    if (!m) return null;
+    const total = Number(m[1].replace(/[^\d]/g, ''));
+    return Number.isFinite(total) && total > 0 ? { input: null, output: null, total } : null;
+  }
+  try {
+    const u = JSON.parse(stdout).usage;
+    if (!u || typeof u !== 'object') return null;
+    const n = (v) => (Number.isFinite(v) && v >= 0 ? v : null);
+    return { input: n(u.input_tokens), output: n(u.output_tokens), total: n(u.total_tokens) };
+  } catch { return null; }
+}
+
+function tokenField(agent, stdout, stderr) {
+  const tokens = extractTokens(agent, stdout, stderr);
+  return tokens ? { tokens } : {};
+}
+
 export function detectQuota(agent, exitCode, stderr, stdout) {
   if (agent === 'agy' && exitCode === 3) return 'agy quota exhausted (exit 3). Check `agy usage`.';
   // A run that exited 0 finished its turn: never call it a quota failure. Codex echoes the whole prompt
@@ -370,7 +391,7 @@ export async function run(o) {
   let code = timedOut ? 124 : quota ? 3 : exitCode !== 0 ? exitCode : status === 'BLOCKED' || status === 'UNKNOWN' ? 2 : 0;
 
   const meta = { version: VERSION, agent: o.agent, model: o.model || null, effort: o.effort || null, access: o.access, exit: exitCode,
-    code, status, timedOut, quota, sessionId, resumed: o.resume || null, minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
+    code, status, timedOut, quota, sessionId, ...tokenField(o.agent, stdout, stderr), resumed: o.resume || null, minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
   write(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
 
   // One log line per run, in the project the agent worked on.
