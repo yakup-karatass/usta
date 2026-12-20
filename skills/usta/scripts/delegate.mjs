@@ -51,7 +51,9 @@ export function parseArgs(argv) {
   if (o.effort && !EFFORTS.includes(o.effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(', ')}`);
   if (o.message && !o.resume) throw new UsageError('--message needs --resume <session id>');
   o.timeoutMin = Number(o.timeoutMin);
-  if (!(o.timeoutMin > 0)) throw new UsageError('--timeout-min must be a positive number');
+  if (!(o.timeoutMin > 0 && o.timeoutMin <= 24 * 60)) {
+    throw new UsageError('--timeout-min must be a positive number no greater than 1440');
+  }
   return o;
 }
 
@@ -146,9 +148,43 @@ function cmdQuote(s) {
   return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"%"') + '"';
 }
 
-function git(cwd, args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: process.env });
+function git(cwd, args, deadline, input) {
+  const timeout = deadline ? deadline - Date.now() : 0;
+  if (deadline && timeout <= 0) return null;
+  const r = spawnSync('git', args, { cwd, input, timeout, encoding: 'utf8', env: process.env });
   return r.status === 0 ? r.stdout : null;
+}
+
+function gitSnapshot(top, deadline) {
+  // Porcelain -z gives unquoted, repository-relative names, including both sides of renames.
+  const raw = git(top, ['status', '--porcelain', '-z', '--untracked-files=all'], deadline);
+  if (raw === null) return null;
+  const fields = raw.split('\0');
+  const entries = new Map();
+  const files = [];
+  const display = name => /[\s"\\]/.test(name) ? JSON.stringify(name) : name;
+  for (let i = 0; i < fields.length - 1; i++) {
+    if (deadline && Date.now() >= deadline) return null;
+    const status = fields[i].slice(0, 2);
+    const name = fields[i].slice(3);
+    const from = /[RC]/.test(status) ? display(fields[++i]) + ' -> ' : '';
+    const line = status + ' ' + from + display(name);
+    const stat = fs.lstatSync(path.join(top, name), { bigint: true, throwIfNoEntry: false });
+    entries.set(name, { line, stamp: stat && [stat.size, stat.mtimeNs].join(':') });
+    if (stat?.isFile()) files.push(name);
+  }
+
+  // Hash in one batch without writing objects or running filters. Keep size/mtime
+  // for non-regular files and as a fallback if a file disappears while hashing.
+  if (files.length) {
+    const input = files.map(name => JSON.stringify(name)).join('\n') + '\n';
+    const hashes = git(top, ['hash-object', '--no-filters', '--stdin-paths'], deadline, input)?.trim().split(/\r?\n/);
+    if (hashes?.length === files.length) {
+      files.forEach((name, i) => { entries.get(name).hash = hashes[i]; });
+    }
+  }
+  const text = Array.from(entries.values(), entry => entry.line + '\n').join('');
+  return { text, entries };
 }
 
 function findGitTop(dir) {
@@ -193,8 +229,20 @@ export function detectQuota(agent, exitCode, stderr, stdout) {
 
 function killTree(child) {
   if (!child.pid) return;
-  if (IS_WIN) spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
-  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } }
+  const killChild = () => {
+    try { child.kill('SIGKILL'); } catch { /* gone or denied */ }
+  };
+  if (!IS_WIN) {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { killChild(); }
+    return;
+  }
+  try {
+    const killer = spawn('taskkill', ['/T', '/F', '/PID', String(child.pid)],
+      { stdio: 'ignore', windowsHide: true, timeout: 1500 });
+    killer.once('error', killChild);
+    killer.once('exit', code => { if (code !== 0) killChild(); });
+    killer.unref();
+  } catch { killChild(); }
 }
 
 const write = (p, s) => fs.writeFileSync(p, s, 'utf8');
@@ -219,8 +267,8 @@ export async function run(o) {
   if (top && !process.env.GIT_CONFIG_COUNT) {
     Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: top.replace(/\\/g, '/') });
   }
-  const before = top ? git(workDir, ['status', '--porcelain']) : null;
-  if (before !== null) write(path.join(runDir, 'git-before.txt'), before);
+  const before = top ? gitSnapshot(top) : null;
+  if (before !== null) write(path.join(runDir, 'git-before.txt'), before.text);
   try { fs.rmSync(p.report, { force: true }); } catch { /* ignore */ }
 
   const start = Date.now();
@@ -233,13 +281,24 @@ export async function run(o) {
     child = spawn(launcher.cmd, ['/d', '/s', '/c', `"${line}"`], { ...spawnOpts, windowsVerbatimArguments: true });
   } else child = spawn(launcher.cmd, fullArgs, spawnOpts);
 
-  let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; killTree(child); }, o.timeoutMin * 60_000);
+  let timedOut = false, timer, watchdog, deadline;
   const exitCode = await new Promise((resolve) => {
-    child.on('error', (e) => { fs.appendFileSync(p.errLog, `spawn error: ${e.message}\n`); resolve(127); });
+    timer = setTimeout(() => {
+      timedOut = true;
+      deadline = Date.now() + 4500;
+      // A denied kill may never produce an exit event. Leave time for the final artifacts.
+      watchdog = setTimeout(() => { child.unref(); resolve(124); }, 3000);
+      killTree(child);
+    }, o.timeoutMin * 60_000);
+    child.on('error', (e) => {
+      if (timedOut) { child.unref(); resolve(124); return; }
+      fs.appendFileSync(p.errLog, `spawn error: ${e.message}\n`);
+      resolve(127);
+    });
     child.on('exit', (code, sig) => resolve(code ?? (sig ? 128 : 1)));
   });
   clearTimeout(timer);
+  clearTimeout(watchdog);
   fs.closeSync(out); fs.closeSync(err);
   const minutes = Math.round((Date.now() - start) / 6000) / 10;
 
@@ -252,16 +311,30 @@ export async function run(o) {
   const quota = detectQuota(o.agent, exitCode, stderr, stdout);
   const sessionId = extractSessionId(o.agent, stdout, stderr);
 
-  let changed = [];
+  const changed = [];
   let gitChecked = false;
   if (before !== null) {
-    const after = git(workDir, ['status', '--porcelain']);
+    const after = gitSnapshot(top, deadline);
     if (after !== null) {
       gitChecked = true;
-      write(path.join(runDir, 'git-after.txt'), after);
-      const b = new Set(before.split('\n'));
-      changed = after.split('\n').filter((l) => l && !b.has(l));
-      const stat = git(workDir, ['diff', '--stat']) || '';
+      write(path.join(runDir, 'git-after.txt'), after.text);
+      const paths = [];
+      for (const [name, entry] of after.entries) {
+        const prev = before.entries.get(name);
+        if (prev?.line === entry.line) {
+          const same = prev.hash && entry.hash ? prev.hash === entry.hash : prev.stamp === entry.stamp;
+          if (same) continue;
+        }
+        changed.push(entry.line);
+        if (!entry.line.startsWith('??')) paths.push(name);
+      }
+      // Restored files and removed untracked files disappear from porcelain output.
+      for (const [name, entry] of before.entries) {
+        if (!after.entries.has(name)) {
+          changed.push((fs.existsSync(path.join(top, name)) ? '   ' : ' D ') + entry.line.slice(3));
+        }
+      }
+      const stat = paths.length ? git(top, ['--literal-pathspecs', 'diff', '--stat', '--', ...paths], deadline) || '' : '';
       write(path.join(runDir, 'diff-stat.txt'), `${stat}\n--- new/changed vs. before run ---\n${changed.join('\n')}\n`);
     }
   }

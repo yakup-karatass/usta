@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
-  buildArgs, DEFAULT_ALLOW, detectQuota, normaliseAgy, parseArgs,
+  buildArgs, DEFAULT_ALLOW, detectQuota, extractSessionId, normaliseAgy, parseArgs,
   resolveAgent, summarise, UsageError,
 } from '../skills/usta/scripts/delegate.mjs';
 
@@ -12,6 +12,7 @@ test('parseArgs defaults to a read-only run in the current directory', () => {
   assert.deepEqual(parseArgs(required), {
     agent: 'codex', runDir: '.usta/runs/test', workDir: process.cwd(),
     access: 'read', timeoutMin: 30, allowCommands: DEFAULT_ALLOW, model: '', effort: '',
+    resume: '', message: '',
   });
   for (const effort of ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']) {
     const opts = parseArgs([...required, '--effort', effort, '--timeout-min', '0.02', '--json', '--dry-run']);
@@ -42,10 +43,11 @@ test('parseArgs distinguishes usage errors from runtime errors', () => {
   }
 });
 
-test('timeouts must be finite', {
-  todo: 'BUG: --timeout-min Infinity passes validation and overflows the Node timer',
-}, () => {
-  assert.throws(() => parseArgs([...required, '--timeout-min', 'Infinity']), UsageError);
+test('timeouts are bounded at 24 hours inclusive', () => {
+  assert.equal(parseArgs([...required, '--timeout-min', '1440']).timeoutMin, 1440);
+  for (const value of ['Infinity', '1440.001', '1e100']) {
+    assert.throws(() => parseArgs([...required, '--timeout-min', value]), UsageError);
+  }
 });
 
 test('resolveAgent uses the matching override and launches JS with this Node', () => {
@@ -75,8 +77,10 @@ test('agy write mode supports default, custom and disabled command grants', () =
     if (allowCommands) assert.ok(args[1].includes(allowCommands));
     else assert.doesNotMatch(args[1], /regex/);
   }
-  const pattern = new RegExp(DEFAULT_ALLOW);
-  for (const cmd of ['npm.cmd test', 'node --test', 'git status', 'git diff --stat']) assert.match(cmd, pattern);
+  // Translate RE2's inline dot-all flag to its JavaScript equivalent.
+  assert.ok(DEFAULT_ALLOW.startsWith('(?s)'));
+  const pattern = new RegExp(DEFAULT_ALLOW.slice(4), 's');
+  for (const cmd of ['npm.cmd test', 'node --test', 'node -e "1 +\n2"', 'git status', 'git diff --stat']) assert.match(cmd, pattern);
   for (const cmd of ['git push', 'git reset', 'node-other']) assert.doesNotMatch(cmd, pattern);
 });
 
@@ -89,11 +93,32 @@ test('normaliseAgy reads the last JSON line and preserves non-JSON reports', () 
   assert.equal(normaliseAgy('{"error":"bad model"}'), 'STATUS: BLOCKED\nAGY ERROR: bad model');
 });
 
+test('session IDs come from Codex stderr or agy JSON on stdout', () => {
+  const id = '12345678-1234-1234-1234-123456789abc';
+  const stderr = 'started\nsession id: ' + id + '\n';
+  const stdout = 'progress\n{"conversation_id": "chat-42"}\n';
+  assert.equal(extractSessionId('codex', stdout, stderr), id);
+  assert.equal(extractSessionId('agy', stdout, stderr), 'chat-42');
+  assert.equal(extractSessionId('codex', stderr, 'session id: invalid'), null);
+  assert.equal(extractSessionId('agy', '{}', stdout), null);
+});
+
+test('quota signals only count in the last 15 lines of combined stderr and stdout on failure', () => {
+  const tail = Array(14).fill('ordinary output').join('\r\n');
+  for (const agent of ['codex', 'agy']) {
+    assert.equal(detectQuota(agent, 0, 'usage limit', '401'), null);
+    assert.match(detectQuota(agent, 1, 'usage limit', tail), /usage limit/);
+    assert.equal(detectQuota(agent, 1, 'usage limit\nmore', tail), null);
+    assert.equal(detectQuota(agent, 1, '', '401\nmore\n' + tail), null);
+  }
+  assert.match(detectQuota('agy', 3, '401', tail), /agy quota/);
+});
+
 test('quota and sign-in signals across both streams are distinct from ordinary failures', () => {
   assert.match(detectQuota('agy', 3, '', ''), /agy quota/);
   assert.equal(detectQuota('codex', 3, '', ''), null);
   for (const text of ['Usage Limit', 'rate limit reached', 'quota exhausted', 'quota exceeded', 'insufficient_quota']) {
-    assert.match(detectQuota('codex', 0, '', text), /usage limit/);
+    assert.match(detectQuota('codex', 1, '', text), /usage limit/);
     assert.match(detectQuota('agy', 1, text, ''), /usage limit/);
   }
   for (const text of ['401', 'Unauthorised', 'Please sign in', 'not logged in']) {
