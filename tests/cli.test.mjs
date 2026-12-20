@@ -1,16 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { VERSION } from '../skills/usta/scripts/delegate.mjs';
+import { initRepo, local, sandbox } from './helpers.mjs';
 
-const local = file => fileURLToPath(new URL(file, import.meta.url));
 const delegate = local('../skills/usta/scripts/delegate.mjs');
-const codex = local('./fixtures/codex.mjs');
 const agy = local('./fixtures/agy.mjs');
 const done = 'STATUS: DONE\nAll checks passed.';
 const previousLog = '- earlier run\n';
@@ -18,31 +15,16 @@ const read = file => fs.readFileSync(file, 'utf8');
 const json = file => JSON.parse(read(file));
 
 function project(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usta-tests-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const { root, env } = sandbox(t);
   const work = path.join(root, 'work tree');
   const run = path.join(work, '.usta', 'runs', '01-test');
   const artifact = file => path.join(run, file);
   const log = path.join(work, '.usta', 'log.md');
   const argv = path.join(root, 'argv.json');
 
-  // Keep the caller's Git index, config, hooks and agent overrides out of these runs.
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (/^(GIT_|FAKE_)/i.test(key)) delete env[key];
-  }
-  Object.assign(env, {
-    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(root, 'empty.gitconfig'),
-    USTA_CODEX_BIN: codex, USTA_AGY_BIN: agy, FAKE_ARGV: argv, FAKE_REPORT: done,
-  });
+  Object.assign(env, { FAKE_ARGV: argv, FAKE_REPORT: done });
   fs.mkdirSync(work);
-  const git = (...args) => execFileSync('git', args, { cwd: work, env, windowsHide: true });
-  git('init', '-q');
-  fs.writeFileSync(path.join(work, '.gitignore'), '.usta/\n');
-  fs.writeFileSync(path.join(work, 'tracked.txt'), 'original\n');
-  fs.writeFileSync(path.join(work, 'existing.txt'), 'original\n');
-  git('add', '.');
-  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial');
+  initRepo(work, env);
 
   fs.mkdirSync(run, { recursive: true });
   fs.writeFileSync(artifact('task.md'), 'Work only in the test project.\n');

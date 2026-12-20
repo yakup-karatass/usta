@@ -35,10 +35,26 @@ export class PlanError extends Error {}
 export function loadPlan(planPath) {
   let raw;
   try { raw = JSON.parse(fs.readFileSync(planPath, 'utf8')); } catch (e) { throw new PlanError(`cannot read plan ${planPath}: ${e.message}`); }
-  return validatePlan(raw);
+  return validatePlan(raw, projectFor(planPath));
 }
 
-export function validatePlan(raw) {
+function parallelLimit(value, name) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 16) throw new PlanError(`${name} must be an integer in 1..16`);
+  return n;
+}
+
+function dependsOn(task, id, byId) {
+  const pending = new Set(task.dependsOn);
+  // Iterating a Set also visits dependencies added during the traversal.
+  for (const dep of pending) {
+    if (dep === id) return true;
+    for (const parent of byId.get(dep).dependsOn) pending.add(parent);
+  }
+  return false;
+}
+
+export function validatePlan(raw, project = process.cwd()) {
   if (!raw || !Array.isArray(raw.tasks) || raw.tasks.length === 0) throw new PlanError('plan needs a non-empty "tasks" array');
   const defaults = raw.defaults || {};
   const ids = new Set();
@@ -55,17 +71,18 @@ export function validatePlan(raw) {
   });
   for (const t of tasks) for (const d of t.dependsOn) if (!ids.has(d)) throw new PlanError(`${t.id}: unknown dependency "${d}"`);
   const waves = toWaves(tasks);
-  const maxParallel = Number(raw.maxParallel ?? 3);
-  if (!(maxParallel >= 1 && maxParallel <= 16)) throw new PlanError('"maxParallel" must be 1..16');
-  // Two write tasks must never share a tree when they can run at the same time.
-  for (const wave of waves) {
-    const seen = new Map();
-    for (const t of wave) {
-      if (t.access !== 'write') continue;
-      const tree = t.worktree ? `wt:${t.id}` : path.normalize(t.workDir || '.');
-      if (seen.has(tree)) throw new PlanError(`${t.id} and ${seen.get(tree)} write to the same tree in parallel; give each "worktree": true`);
-      seen.set(tree, t.id);
-    }
+  const maxParallel = parallelLimit(raw.maxParallel ?? 3, '"maxParallel"');
+  // Greedy scheduling can overlap waves. Writers to a tree must form a
+  // dependency chain, possibly through intervening read-only tasks.
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const lastWriter = new Map();
+  for (const t of waves.flat()) {
+    if (t.access !== 'write') continue;
+    const dir = path.resolve(project, t.worktree ? path.join('.usta', 'wt', t.id) : t.workDir || '.');
+    const tree = process.platform === 'win32' ? dir.toLowerCase() : dir;
+    const previous = lastWriter.get(tree);
+    if (previous && !dependsOn(t, previous, byId)) throw new PlanError(`${t.id} and ${previous} write to the same tree in parallel; give each "worktree": true`);
+    lastWriter.set(tree, t.id);
   }
   return { tasks, waves, maxParallel };
 }
@@ -125,7 +142,7 @@ function runOne(project, t, onLine) {
 }
 
 export async function runPlan(plan, { project, maxParallel, onLine = console.error } = {}) {
-  const limit = maxParallel || plan.maxParallel;
+  const limit = maxParallel === undefined ? plan.maxParallel : parallelLimit(maxParallel, 'maxParallel');
   const results = new Map();
   const pending = new Map(plan.tasks.map((t) => [t.id, t]));
   const running = new Map();
@@ -173,7 +190,10 @@ async function main() {
     process.exit(get('--plan') || argv.includes('-h') || argv.includes('--help') ? 0 : 64);
   }
   let plan;
-  try { plan = loadPlan(get('--plan')); } catch (e) { console.error(e.message); process.exit(64); }
+  try {
+    plan = loadPlan(get('--plan'));
+    if (argv.includes('--max-parallel')) plan.maxParallel = parallelLimit(get('--max-parallel'), '--max-parallel');
+  } catch (e) { console.error(e.message); process.exit(64); }
   const project = projectFor(get('--plan'));
   for (const t of plan.tasks) {
     if (!fs.existsSync(path.join(project, '.usta', 'runs', t.id, 'task.md'))) { console.error(`missing brief: .usta/runs/${t.id}/task.md`); process.exit(64); }
@@ -182,7 +202,7 @@ async function main() {
     plan.waves.forEach((w, i) => console.log(`wave ${i + 1}: ${w.map((t) => `${t.id}(${t.agent},${t.access}${t.worktree ? ',wt' : ''})`).join('  ')}`));
     return;
   }
-  const res = await runPlan(plan, { project, maxParallel: Number(get('--max-parallel')) || undefined });
+  const res = await runPlan(plan, { project });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   fs.writeFileSync(path.join(project, '.usta', `fanout-${stamp}.json`), JSON.stringify(res, null, 2));
   console.log(argv.includes('--json') ? JSON.stringify(res, null, 2) : formatTable(res.results));

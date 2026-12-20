@@ -11,20 +11,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveAgent, VERSION } from './delegate.mjs';
 
-const IS_WIN = process.platform === 'win32';
 const REGISTRY_MAX_DAYS = 7;
 
 function runAgent(agent, args, timeout = 20_000) {
   try {
     const l = resolveAgent(agent);
     const r = spawnSync(l.cmd, [...l.pre, ...args], { encoding: 'utf8', timeout, windowsHide: true });
-    return { ok: r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}`.trim(), status: r.status };
+    return { ok: r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}`.trim(), status: r.status, missing: r.error?.code === 'ENOENT' };
   } catch (e) {
     return { ok: false, out: e.message, missing: true };
   }
 }
 
-export function checks({ quick = false, cwd = process.cwd(), home = os.homedir() } = {}) {
+export function checks({ quick = false, cwd = process.cwd(), home = os.homedir(), platform = process.platform } = {}) {
   const res = [];
   const add = (level, name, detail) => res.push({ level, name, detail });
 
@@ -60,7 +59,8 @@ export function checks({ quick = false, cwd = process.cwd(), home = os.homedir()
   }
 
   const len = path.resolve(cwd).length;
-  add(!IS_WIN || len <= 80 ? 'OK' : 'WARN', 'path', `${len} chars${IS_WIN && len > 80 ? ' -> worktrees/node_modules may exceed MAX_PATH; use a short root like C:\\dev\\<proj>' : ''}`);
+  const longPath = platform === 'win32' && len > 80;
+  add(longPath ? 'WARN' : 'OK', 'path', `${len} chars${longPath ? ' -> worktrees/node_modules may exceed MAX_PATH; use a short root like C:\\dev\\<proj>' : ''}`);
 
   const dir = path.join(home, '.usta');
   try { fs.mkdirSync(dir, { recursive: true }); } catch { /* read-only home */ }

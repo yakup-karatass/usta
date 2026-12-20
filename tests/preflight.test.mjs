@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { VERSION } from '../skills/usta/scripts/delegate.mjs';
+import { checks } from '../skills/usta/scripts/preflight.mjs';
+import { local, sandbox } from './helpers.mjs';
+
+const preflight = local('../skills/usta/scripts/preflight.mjs');
+const names = ['node', 'git', 'codex', 'agy', 'path', 'models'];
+const byName = rows => Object.fromEntries(rows.map(row => [row.name, row]));
+const levels = rows => rows.map(row => row.level);
+
+function project(t) {
+  const { root, env } = sandbox(t);
+  const home = path.join(root, 'home');
+  const registry = path.join(home, '.usta', 'models.md');
+  const missing = path.join(root, 'missing-agy.exe');
+  const short = path.parse(root).root;
+  Object.assign(env, { HOME: home, USERPROFILE: home, FAKE_LOGIN_EXIT: '0' });
+  fs.mkdirSync(home);
+
+  function age(days) {
+    fs.mkdirSync(path.dirname(registry), { recursive: true });
+    fs.writeFileSync(registry, 'test models');
+    const time = new Date(Date.now() - (days + 0.5) * 86_400_000);
+    fs.utimesSync(registry, time, time);
+  }
+
+  function inspect(options = {}) {
+    const keys = ['USTA_CODEX_BIN', 'USTA_AGY_BIN', 'FAKE_LOGIN_EXIT'];
+    const saved = keys.map(key => [key, process.env[key]]);
+    try {
+      for (const key of keys) process.env[key] = env[key];
+      return checks({ home, cwd: short, ...options });
+    } finally {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  function cli(code, ...flags) {
+    const result = spawnSync(process.execPath, [preflight, '--json', ...flags], {
+      cwd: root, env, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, code, result.stdout + result.stderr);
+    assert.equal(result.stderr, '');
+    const output = JSON.parse(result.stdout);
+    assert.deepEqual(output, { version: VERSION, platform: process.platform, checks: output.checks });
+    assert.deepEqual(output.checks.map(row => row.name), names);
+    for (const row of output.checks) {
+      assert.deepEqual(Object.keys(row).sort(), ['detail', 'level', 'name']);
+      assert.match(row.level, /^(OK|WARN|FAIL)$/);
+      assert.match(row.detail, /\S/);
+    }
+    return byName(output.checks);
+  }
+
+  return { env, missing, short, age, inspect, cli };
+}
+
+test('preflight checks versions, Codex login and visible agy models', t => {
+  const p = project(t);
+  p.age(0);
+  const rows = p.inspect();
+  assert.deepEqual(rows.map(row => row.name), names);
+  assert.deepEqual(levels(rows), names.map(() => 'OK'));
+  const result = byName(rows);
+  assert.equal(result.node.detail, process.version);
+  assert.match(result.git.detail, /git version/);
+  assert.equal(result.codex.detail, 'codex 1.0 | Logged in');
+  assert.equal(result.agy.detail, 'agy 1.0 | models visible: 2');
+});
+
+test('preflight warns when agy is missing and fails when Codex login fails', t => {
+  const p = project(t);
+  p.age(0);
+  p.env.USTA_AGY_BIN = p.missing;
+  const rows = p.inspect();
+  assert.deepEqual(levels(rows), ['OK', 'OK', 'OK', 'WARN', 'OK', 'OK']);
+  assert.match(byName(rows).agy.detail, /not found/);
+  p.env.FAKE_LOGIN_EXIT = '1';
+  const result = byName(p.inspect());
+  assert.equal(result.codex.level, 'FAIL');
+  assert.match(result.codex.detail, /Not logged in.*codex login/);
+  assert.equal(result.agy.level, 'WARN');
+});
+
+test('preflight warns only above 80 resolved characters on Windows', t => {
+  const p = project(t);
+  for (const [platform, length, level] of [['win32', 80, 'OK'], ['win32', 81, 'WARN'], ['linux', 81, 'OK']]) {
+    const cwd = p.short.padEnd(length, 'x');
+    const result = byName(p.inspect({ cwd, platform, quick: true })).path;
+    assert.equal(result.level, level, platform + ' ' + length);
+    assert.ok(result.detail.startsWith(length + ' chars'));
+    assert.equal(result.detail.includes('MAX_PATH'), level === 'WARN');
+  }
+});
+
+test('preflight warns about a missing registry or one older than seven whole days', t => {
+  const p = project(t);
+  const models = () => byName(p.inspect({ quick: true })).models;
+  const missing = models();
+  assert.equal(missing.level, 'WARN');
+  assert.match(missing.detail, /no registry.*models\.md/);
+  p.age(7);
+  assert.deepEqual(models(), { name: 'models', level: 'OK', detail: 'registry age 7 day(s)' });
+  p.age(8);
+  const stale = models();
+  assert.equal(stale.level, 'WARN');
+  assert.match(stale.detail, /registry age 8 day.*refresh/);
+});
+
+test('preflight --json exits 0 on warnings and 1 on failed login, while --quick skips login', t => {
+  const p = project(t);
+  p.age(0);
+  const ready = p.cli(0);
+  assert.equal(ready.agy.level, 'OK');
+  assert.equal(ready.models.level, 'OK');
+  p.age(8);
+  p.env.USTA_AGY_BIN = p.missing;
+  const warnings = p.cli(0);
+  assert.equal(warnings.agy.level, 'WARN');
+  assert.equal(warnings.models.level, 'WARN');
+  assert.equal(warnings.codex.level, 'OK');
+  p.env.FAKE_LOGIN_EXIT = '1';
+  assert.equal(p.cli(1).codex.level, 'FAIL');
+  const quick = p.cli(0, '--quick');
+  assert.equal(quick.codex.level, 'OK');
+  assert.equal(quick.codex.detail, 'codex 1.0');
+  assert.equal(quick.agy.level, 'WARN');
+});
