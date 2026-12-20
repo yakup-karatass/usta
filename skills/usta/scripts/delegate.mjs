@@ -27,6 +27,15 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export const DEFAULT_ALLOW =
   '(?s)^(node|npm|npm\\.cmd|npx|npx\\.cmd|pnpm|pnpm\\.cmd|yarn|yarn\\.cmd|bun|deno|tsc|python|python3|py|pytest|uv|pip|cargo|go|dotnet|java|gradle|gradlew|\\./gradlew|\\.\\\\gradlew\\.bat|flutter|dart|make|cmake|ctest|git (status|diff|log|show|blame))( .*)?$';
 
+/** The first status word after the STATUS label wins: "STATUS — Artwork complete. Lint was blocked" is DONE. */
+export function parseStatus(statusLine) {
+  const rest = String(statusLine || '').replace(/^\s*\**STATUS\**\s*[:\-\u2013\u2014]?\s*\**/i, '');
+  const m = rest.match(/\b(DONE|COMPLETED?|PARTIAL|BLOCKED)\b/i);
+  if (!m) return 'UNKNOWN';
+  const word = m[1].toUpperCase();
+  return word.startsWith('COMPLETE') ? 'DONE' : word;
+}
+
 export function parseArgs(argv) {
   const o = { access: 'read', timeoutMin: 30, workDir: process.cwd(), allowCommands: DEFAULT_ALLOW, model: '', effort: '', resume: '', message: '' };
   const takes = { '--agent': 'agent', '--run-dir': 'runDir', '--access': 'access', '--model': 'model', '--effort': 'effort',
@@ -341,7 +350,7 @@ export async function run(o) {
 
   const reportText = fs.readFileSync(p.report, 'utf8');
   const statusLine = (reportText.match(/^\s*\**STATUS:?\**:?\s*(.*)$/mi) || [])[0]?.trim() || 'STATUS: (not stated)';
-  const status = /BLOCKED/i.test(statusLine) ? 'BLOCKED' : /PARTIAL/i.test(statusLine) ? 'PARTIAL' : /DONE/i.test(statusLine) ? 'DONE' : 'UNKNOWN';
+  const status = parseStatus(statusLine);
   let code = timedOut ? 124 : quota ? 3 : exitCode !== 0 ? exitCode : status === 'BLOCKED' || status === 'UNKNOWN' ? 2 : 0;
 
   const meta = { version: VERSION, agent: o.agent, model: o.model || null, effort: o.effort || null, access: o.access, exit: exitCode,

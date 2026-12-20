@@ -139,3 +139,12 @@ test('summarise lists the first ten changes and directs readers to the full diff
   assert.match(output, /file-9\n  \.\.\. see diff-stat\.txt\nrun dir: run$/);
   assert.doesNotMatch(output, /file-10|noise|WARNING/);
 });
+
+test('parseStatus takes the first status word after the label', async () => {
+  const { parseStatus } = await import('../skills/usta/scripts/delegate.mjs');
+  assert.equal(parseStatus('STATUS: DONE'), 'DONE');
+  assert.equal(parseStatus('**STATUS** — Artwork complete. Lint was blocked by ESLint setup.'), 'DONE');
+  assert.equal(parseStatus('STATUS: PARTIAL (tests done, lint blocked)'), 'PARTIAL');
+  assert.equal(parseStatus('STATUS: BLOCKED - could not finish, partial work kept'), 'BLOCKED');
+  assert.equal(parseStatus('STATUS: (not stated)'), 'UNKNOWN');
+});
