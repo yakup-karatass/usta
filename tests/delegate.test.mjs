@@ -148,3 +148,14 @@ test('parseStatus takes the first status word after the label', async () => {
   assert.equal(parseStatus('STATUS: BLOCKED - could not finish, partial work kept'), 'BLOCKED');
   assert.equal(parseStatus('STATUS: (not stated)'), 'UNKNOWN');
 });
+
+test('findStatusLine and parseStatus handle the formats agents actually write', async () => {
+  const { findStatusLine, parseStatus } = await import('../skills/usta/scripts/delegate.mjs');
+  const st = (t) => parseStatus(findStatusLine(t));
+  assert.equal(st('STATUS: Read-only review complete. Lint requires ESLint setup.'), 'DONE');
+  assert.equal(st('STATUS: ISSUES_FOUND (2 high)'), 'DONE');
+  assert.equal(st('## STATUS\n\nImplemented the core.\n\n## CHANGED FILES'), 'UNKNOWN');
+  assert.equal(st('## STATUS\n\nDONE – implemented the core.'), 'DONE');
+  assert.equal(st('Created the artwork.\n- a.png'), 'UNKNOWN');
+  assert.equal(st('intro\n**STATUS:** PARTIAL'), 'PARTIAL');
+});

@@ -27,13 +27,29 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export const DEFAULT_ALLOW =
   '(?s)^(node|npm|npm\\.cmd|npx|npx\\.cmd|pnpm|pnpm\\.cmd|yarn|yarn\\.cmd|bun|deno|tsc|python|python3|py|pytest|uv|pip|cargo|go|dotnet|java|gradle|gradlew|\\./gradlew|\\.\\\\gradlew\\.bat|flutter|dart|make|cmake|ctest|git (status|diff|log|show|blame))( .*)?$';
 
+/** The STATUS line of a report; accepts "STATUS: X", "**STATUS** X" and a "## STATUS" heading followed by text. */
+export function findStatusLine(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const heading = lines[i].match(/^\s*#{1,6}\s*\**STATUS\**\s*:?\s*$/i);
+    if (heading) {
+      const next = lines.slice(i + 1).find((l) => l.trim());
+      return `STATUS: ${next ? next.trim() : ''}`;
+    }
+    if (/^\s*\**STATUS\b/i.test(lines[i])) return lines[i].trim();
+  }
+  return 'STATUS: (not stated)';
+}
+
+export const STATUS_RULE = 'The first line of your final message must be exactly one of: "STATUS: DONE", "STATUS: PARTIAL", "STATUS: BLOCKED" (a finished review is DONE, whatever it found).';
+
 /** The first status word after the STATUS label wins: "STATUS — Artwork complete. Lint was blocked" is DONE. */
 export function parseStatus(statusLine) {
   const rest = String(statusLine || '').replace(/^\s*\**STATUS\**\s*[:\-\u2013\u2014]?\s*\**/i, '');
-  const m = rest.match(/\b(DONE|COMPLETED?|PARTIAL|BLOCKED)\b/i);
+  const m = rest.match(/\b(DONE|COMPLETED?|PARTIAL|BLOCKED|ISSUES[_ ]FOUND|NO[_ ]ISSUES)\b/i);
   if (!m) return 'UNKNOWN';
   const word = m[1].toUpperCase();
-  return word.startsWith('COMPLETE') ? 'DONE' : word;
+  return /^(COMPLETE|ISSUES|NO)/.test(word) ? 'DONE' : word;
 }
 
 export function parseArgs(argv) {
@@ -110,12 +126,12 @@ function launcherFor(p) {
 }
 
 function resumePrompt(o, taskFile) {
-  return o.message || `Continue the task in '${taskFile}' from where you stopped. Finish it, then give the final report in the brief's format.`;
+  return `${o.message || `Continue the task in '${taskFile}' from where you stopped. Finish it, then give the final report in the brief's format.`} ${STATUS_RULE}`;
 }
 
 export function buildArgs(o, paths) {
   const { taskFile, report, runDir, workDir, settingsFile } = paths;
-  let prompt = `Read the task brief at '${taskFile}' and complete it exactly as specified. Stay inside the allowed scope. Your final message must be the report in the format the brief defines.`;
+  let prompt = `Read the task brief at '${taskFile}' and complete it exactly as specified. Stay inside the allowed scope. Your final message must be the report in the format the brief defines. ${STATUS_RULE}`;
   if (IS_WIN) prompt += ' On Windows call npm.cmd / npx.cmd / pnpm.cmd: PowerShell blocks the .ps1 shims.';
   if (o.agent === 'codex') {
     // approval_policy=never: exec cannot ask anyway; commands the sandbox blocks fail instead of hanging.
@@ -349,7 +365,7 @@ export async function run(o) {
   }
 
   const reportText = fs.readFileSync(p.report, 'utf8');
-  const statusLine = (reportText.match(/^\s*\**STATUS:?\**:?\s*(.*)$/mi) || [])[0]?.trim() || 'STATUS: (not stated)';
+  const statusLine = findStatusLine(reportText);
   const status = parseStatus(statusLine);
   let code = timedOut ? 124 : quota ? 3 : exitCode !== 0 ? exitCode : status === 'BLOCKED' || status === 'UNKNOWN' ? 2 : 0;
 

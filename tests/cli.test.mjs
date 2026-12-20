@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { VERSION } from '../skills/usta/scripts/delegate.mjs';
+import { STATUS_RULE, VERSION } from '../skills/usta/scripts/delegate.mjs';
 import { initRepo, local, sandbox } from './helpers.mjs';
 
 const delegate = local('../skills/usta/scripts/delegate.mjs');
@@ -187,7 +187,7 @@ test('Codex resumes with sandbox config, forwards the message and suggests the n
   const args = p.check(result, { access: 'write', exit: 7, code: 7, sessionId, resumed });
   assert.deepEqual(args, [
     'exec', 'resume', '--skip-git-repo-check', '-c', 'sandbox_mode=workspace-write',
-    '-c', 'approval_policy=never', '-o', p.artifact('report.md'), resumed, message,
+    '-c', 'approval_policy=never', '-o', p.artifact('report.md'), resumed, `${message} ${STATUS_RULE}`,
   ]);
 });
 
