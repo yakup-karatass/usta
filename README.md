@@ -80,8 +80,9 @@ Usta was developed by building real projects with it:
 | Project | Stack | Split |
 |---|---|---|
 | Eventboard | Express 5 + node:sqlite API, React 19 + Vite web, Playwright e2e | Codex API (35 tests), agy web (34 tests), Codex hero image, two review/fix rounds, Claude e2e |
-| PatrolBot | ROS 2 Jazzy + Gazebo Harmonic, diff-drive robot patrol | Codex control logic (29 tests), agy URDF/world/launch, Claude bringup and headless mission check |
-| Spendly | Expo SDK 58 mobile app, SQLite, en/tr | Codex domain + data, agy screens + i18n, Codex icon set, Claude e2e at a mobile viewport |
+| PatrolBot | ROS 2 Jazzy + Gazebo Harmonic, diff-drive robot patrol | Codex control logic (29 tests), agy URDF/world/launch, Claude bringup, EKF fusion and a headless mission check (5/5 waypoints) |
+| Spendly | Expo SDK 58 mobile app, SQLite, en/tr | Codex domain + data (81 tests), agy screens + i18n, Codex icon set, cross-review + fix round, Claude Playwright e2e at a phone viewport |
+| Orbit Hop | Original one-button arcade game, Vite + TypeScript canvas, no engine | Codex deterministic core with a solvability bot (37 tests), agy renderer/audio/input, Codex art, Claude e2e on desktop + phone |
 
 ## How it compares
 

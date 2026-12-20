@@ -14,16 +14,19 @@ Subagents cannot reach WSL, Docker, ROS, or Gazebo.
 1. **Contract**: Pin every coordinate, pose, frame name, TF parent/child, topic/service/action name, message type, unit, and safety limit. Never leave coordinates open.
 2. **Delegate pure logic + config**: Agents write pure Python/C++ algorithms, URDF/SDF/YAML configs, and unit tests on synthetic inputs.
 3. **Verify in ROS/Gazebo**: Claude runs `colcon build`, `colcon test`, and simulation launches. Note: `ament_python` packages need `tests_require=['pytest']` in `setup.py` or `colcon test` runs 0 tests — agents without ROS cannot catch this.
+4. **Ground truth from day one**: publish the robot's true pose from the simulator (Gazebo `OdometryPublisher` bridged to `/ground_truth`) and log it next to odom in the mission check. In PatrolBot an "avoidance bug" was 2 m of wheel-odometry drift; fusing wheel velocity with IMU yaw (`robot_localization` EKF) fixed it. Check sensors and odometry before sending the logic author a bug report.
+5. **Clean runs**: kill stale `gz sim` servers before each run and set a unique `GZ_PARTITION`; an orphaned server silently shares topics with the next run.
 
 ## Mobile
 1. **Contract**: Pin state shapes, API client interface, navigation routes, storage keys, and layout tokens.
-2. **Split domain/data vs UI**: Run domain logic, repositories, and state tests in one worktree and UI screens/components in another.
+2. **Split domain/data vs UI**: Run domain logic, repositories, and state tests in one worktree and UI screens/components in another. Commit the domain API and repository interface as typed stubs first (`throw new Error('not implemented')`), so the UI agent codes against fixed signatures while the core agent fills them.
 3. **Verify**: Agents run unit and component tests. Export a web build (e.g. Expo Web / Flutter Web) so Claude can run automated browser E2E before final checks on a real simulator or device.
 
 ## Game
 1. **Contract**: Pin tick rate, coordinate system, hitbox dimensions, entity IDs, state snapshot schema, and asset filenames.
 2. **Core vs rendering**: Keep game rules, physics, collision, and seeded RNG in an engine-free core package with deterministic unit tests. Put rendering, audio, and input bindings in a separate worktree that reads core state.
-3. **Assets & verify**: Generate sprites, icons, or textures with Codex `$imagegen` (`assets/roles/imagegen.md`). Claude runs the playable build and checks visuals, controls, and frame pacing.
+3. **Test hooks**: specify a `?test=1&seed=<n>` mode exposing state and a `predict` helper from the core; Claude's e2e drives a bot through it instead of guessing timings.
+4. **Assets & verify**: Generate sprites, icons, or textures with Codex `$imagegen` (`assets/roles/imagegen.md`). Claude runs the playable build and checks visuals, controls, and frame pacing.
 
 ## Research
 1. Define exact questions, required table columns, and citation format (`assets/roles/researcher.md`).
@@ -46,6 +49,11 @@ Cross-review finds real defects even after authors report DONE with green tests.
 2. **Triage**: Claude reads `report.md`, drops false positives or out-of-scope items, and formats the numbered findings list.
 3. **Fix**: Assign the original author (`--access write`) in the same worktree using `assets/roles/fixer.md` (one line per finding, regression test per HIGH/MEDIUM, reject with reason allowed).
 4. **Verify**: Claude checks `diff-stat.txt`, inspects risky hunks, and runs tests/build directly. Cap at 2 fix rounds; after 2 failures, take over or switch model/agent.
+
+## Worktree pitfalls
+- Test runners scan `.usta/wt/**` from the main checkout and run every test twice; exclude it (`<rootDir>/.usta/` in Jest, `exclude: ['.usta/**']` in Vitest). An unrooted `/.usta/` pattern also matches inside the worktree itself and hides all tests there.
+- Tool state folders (`.omc/`, `.cache/`) end up in `git add -A`; ignore them before the first commit.
+- Write `.gitattributes` with `* text=auto eol=lf` on Windows; Python text mode and some agents write CRLF, which breaks shebangs.
 
 ## Fanout plans
 Use `node <skill>/scripts/fanout.mjs --plan .usta/plan.json` to run multiple briefs in dependency order with a concurrency cap. Check waves first with `--dry-run`.
