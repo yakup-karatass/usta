@@ -1,43 +1,82 @@
-# CLI cheatsheet (verified 2026-12-13; re-check with `--help` after updates)
+# CLI cheatsheet (verified 2026-12-21; re-check with `--help` after updates)
 
-## Codex CLI (`codex`, npm `@openai/codex`)
-- Headless: `codex exec "<prompt>"`. Default sandbox is read-only.
-- Edits: `--sandbox workspace-write`. Never `danger-full-access`. `--full-auto` is deprecated/removed: do not use.
-- Model / effort: `-m <model>` and `-c model_reasoning_effort="<low|medium|high|xhigh|max|ultra>"` (ultra fans out to subagents; not on small models). `-c` is marked deprecated in 0.177 help but still works; no dedicated effort flag yet.
-- Final message to file: `-o <path>` (`--output-last-message`). JSON event stream: `--json`. Structured output: `--output-schema schema.json`.
-- Resume: `codex exec resume --last "<follow-up>"`.
-- Outside a git repo add `--skip-git-repo-check`.
-- Images: built-in `$imagegen` skill (subscription quota, no API key). Prompt example: `$imagegen Create a 1024x1024 flat icon of ... Save it to assets/icon.png`.
-- Skills: repo `<project>/.agents/skills/<name>/SKILL.md`; user scope `~/.codex/skills/`. Project guidance: `AGENTS.md`.
-- Model list: `/model` in the TUI, or the model-radar registry.
+All Usta wrappers are Node scripts (`delegate.mjs`, `fanout.mjs`, `preflight.mjs`; Node >= 18). No PowerShell wrappers remain.
 
-## Antigravity CLI (`agy`, Windows binary `%LOCALAPPDATA%\agy\bin\agy.exe`)
-- Headless: `agy -p "<prompt>"` (aliases `--print`, `--prompt`). stdout = answer, stderr = diagnostics.
-- Pin the mode in scripts: `--mode plan` (read-only review/planning) or `--mode accept-edits` (edits). Since v1.5.7 headless defaults to `auto` where available, so always pass `--mode`.
-- `--output-format json` gives one envelope (answer in `.response`, plus status/error fields). `stream-json` for NDJSON.
-- `--model <slug>` from `agy models` (free to call). `--effort low|medium|high|xhigh` on supported models; some slugs already embed effort (e.g. `...-high`), check `agy models`.
-- `--add-dir <path>` adds workspace dirs. `--json-schema` forces structured output.
-- Exit codes: 1 bad args/unknown model, 3 quota exhausted. `agy usage` shows remaining quota.
-- Skills: workspace `.agents/skills/`, global `~/.gemini/antigravity-cli/skills/`. Settings `~/.gemini/antigravity-cli/settings.json`. `/skills reload` in TUI.
-- Must be logged in once interactively (`agy`) before headless use.
-- Headless permissions: `-p` cannot ask, so every tool call that needs approval is silently denied (exit 0, empty `response`, `denied_actions` in the JSON). Grant up front with `--settings <file.json>` (session only, never saved; inline JSON breaks under PowerShell 5.1 quoting, so pass a file):
-  `{"permissions":{"allow":["read_file(C:\\abs\\dir)","command(regex:^(npm\\.cmd|node)( .*)?$)"]}}`
-  - `read_file(<abs dir>)` is a directory prefix. Needed for any file outside the launch dir (e.g. the brief in the main tree).
-  - `command(<x>)` matches the exact command line only; `command(npm)` does NOT allow `npm test`. Use `command(regex:<RE2>)`.
-  - `delegate.ps1` writes `agy-settings.json` into the run dir from `-AllowCommands`.
-- agy's shell on Windows is PowerShell with the user's execution policy: `npm`/`npx` resolve to blocked `.ps1` shims. Tell it to call `npm.cmd`/`npx.cmd`.
-- `--sandbox` restricts the terminal further; it does not replace allow rules.
-- Terms (Section 6): calling the unmodified CLI headless or as a subagent from another harness is permitted; reusing its OAuth tokens, modifying the runtime, using it as a raw model proxy, or sharing one account across people is not.
+## Codex CLI (v0.177, `@openai/codex`)
+| Flag / subcommand | Purpose |
+|---|---|
+| `codex exec "<prompt>"` | Headless run. Default sandbox is `read-only`. |
+| `codex exec resume <id> "<prompt>"` | Continue a stopped run (`delegate.mjs --resume <id>`). Session ID is in stderr (`session id: <uuid>`) and `meta.json`. |
+| `--sandbox read-only\|workspace-write` | Sandbox for `exec`. Never use `danger-full-access` or `--dangerously-bypass-approvals-and-sandbox`. `--full-auto` is removed. |
+| `-c sandbox_mode=<mode>` | Sandbox for `exec resume` (`read-only` or `workspace-write`). |
+| `-c approval_policy=never` | Always pass explicitly; user config `on-request` makes headless `exec` reject commands. |
+| `-m <slug>` | Model override (check `/model` in TUI or `~/.usta/models.md`). |
+| `-c model_reasoning_effort=<level>` | `low\|medium\|high\|xhigh\|max\|ultra` (`ultra` fans out to subagents; unavailable on Luna). Marked deprecated in 0.177 help, still works. |
+| `-o <path>` | Write final assistant message to file (`report.md`). |
+| `--skip-git-repo-check` | Allow running outside a standard git repo check. |
 
-## Windows notes
-- Keep project paths short (e.g. `C:\dev\<proj>`). App-managed folders under `%LOCALAPPDATA%` can exceed MAX_PATH: git fails with "Filename too long", worktrees inherit the long path, `subst` does not help (git resolves the real path). `git config core.longpaths true` fixes git only, not every tool.
-- Call `codex.cmd` (npm shim) from scripts; `codex` works in interactive shells.
-- Pass long prompts by file: tell the agent "Read .usta/runs/<id>/task.md and do it". Avoid quoting multi-line text on the command line.
-- PowerShell 5.1: write files with `-Encoding UTF8`.
-- Shared skill folder for both agents in a project: `.agents/skills/`. Claude Code uses `.claude/skills/`; copy (not symlink, Windows symlinks need admin/dev mode) when sharing.
+- Sign in once with `codex login`; verify with `codex login status`.
+- Images: built-in `$imagegen` skill (subscription quota, no API key).
+- Project instructions: `AGENTS.md`. Shared skills: `<project>/.agents/skills/<name>/SKILL.md`, user skills `~/.codex/skills/`.
 
-## Learned in use
-- 2026-12-16: git answers "dubious ownership" when the Codex sandbox account owns `.git`. `delegate.ps1` now trusts the repository for its own process tree only; before that the scope check was skipped without a word.
-- 2026-12-16: `agy --mode plan` can exit 0 with an empty `response` after a refused shell command (`denied_actions` in the JSON). The script now reports BLOCKED and exits 2.
-- A worktree contains committed files only. Uncommitted work in the main tree is invisible to the agent: name what is missing in the brief.
-- Long WSL jobs: start them from an attached background `wsl.exe` call, because WSL shuts down when its last session ends.
+## Antigravity CLI (`agy` v1.6)
+Binary lookup: `PATH`, `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows), or `~/.local/bin/agy` (macOS/Linux).
+
+| Flag / command | Purpose |
+|---|---|
+| `agy -p "<prompt>"` | Headless run. stdout = answer, stderr = diagnostics. |
+| `--mode plan\|accept-edits` | Always pin mode (`plan` = read-only, refuses shell; `accept-edits` = writes). Headless may default to `auto`. Never use `--mode auto` or `--dangerously-skip-permissions`. |
+| `--sandbox` | Restricts writes outside workspace (`EPERM`). Without it, granted commands run unsandboxed on the host. `delegate.mjs` enables it in write mode (`--no-sandbox` disables). |
+| `--settings <file.json>` | Session-only permission file (never persisted). `delegate.mjs` writes `agy-settings.json` into the run dir. |
+| `--conversation <id>` | Resume a stopped session (`delegate.mjs --resume <id>`). ID comes from `"conversation_id"` in JSON stdout (`meta.json`). |
+| `--output-format json` | Single JSON envelope: `.response`, `.error`, `.denied_actions`, `.conversation_id`. |
+| `--model <slug>` | Model from `agy models` (free to call). Some slugs embed effort (e.g. `gemini-4-neon-high`). |
+| `--effort <level>` | `low\|medium\|high\|xhigh` on supported models. |
+| Exit codes | `0` ok (check for empty response), `1` bad args/unknown model, `3` quota exhausted (`agy usage` checks quota). |
+
+- Sign in once interactively with `agy`. Project instructions: `GEMINI.md`. Shared skills: `.agents/skills/`, global `~/.gemini/antigravity-cli/skills/`.
+- Terms: run official unmodified `agy` only, never read or reuse OAuth tokens, send real agent tasks (not raw prompt-proxy calls), one user's account only.
+
+## agy headless permission rules
+In `-p` mode, `agy` cannot ask for approval. Every ungranted tool call fails silently (exit 0, empty `.response`, populated `.denied_actions`). **One denied command ends the entire turn.**
+
+Pass grants in `--settings <file.json>`:
+```json
+{
+  "permissions": {
+    "allow": [
+      "read_file(C:\\dev\\proj)",
+      "read_file(C:\\dev\\proj\\.usta\\runs\\01)",
+      "command(regex:(?s)^(node|npm\\.cmd|git status)( .*)?$)",
+      "read_url(docs.python.org)"
+    ]
+  }
+}
+```
+- `read_file(<abs dir>)`: directory prefix grant. Required for any file outside cwd (such as `task.md` in the run dir).
+- `command(regex:<RE2>)`: allow matching shell commands. Plain prefix rules like `command(npm)` match the exact command line only and do NOT match `npm test`.
+- Always start command regexes with `(?s)`: RE2 `.` excludes newlines, and agents frequently run multi-line `node -e "..."` commands.
+- `read_url(<domain>)`: exact domain grant (no wildcards) for research runs (`delegate.mjs --allow-urls domain1,domain2`).
+
+## OS notes
+- **Windows `.cmd` shims**: PowerShell execution policy blocks `npm.ps1`, `npx.ps1`, and `pnpm.ps1` for both `agy` and Codex. Always instruct agents to call `npm.cmd`, `npx.cmd`, `pnpm.cmd`. `delegate.mjs` launches `node` + `@openai/codex/bin/codex.js` directly to bypass `cmd.exe` quoting issues.
+- **Windows `MAX_PATH`**: Keep project roots ≤ 80 chars (e.g. `C:\dev\<proj>`). Long paths break git worktrees and `node_modules`. `subst` does not help (git resolves real paths); `core.longpaths` fixes git only. `preflight.mjs` warns above 80 chars.
+- **Git Bash + `wsl.exe`**: MSYS path conversion rewrites `/mnt/c/...` arguments passed to `wsl.exe`. Call `wsl.exe` from PowerShell or set `MSYS_NO_PATHCONV=1`. Keep long WSL jobs attached because WSL stops when its last session exits.
+- **PowerShell 5.1 quoting**: Inline JSON flags break under PowerShell 5.1 quoting. Always pass `--settings <file.json>` and pass long prompts via `task.md`. Copy skills into `.agents/skills/` rather than symlinking (Windows symlinks need admin or Developer Mode).
+- **macOS / Linux process groups**: `delegate.mjs` spawns the child detached (`detached: true`) in its own process group so timeouts terminate the whole tree via `process.kill(-pid, 'SIGKILL')`. Windows uses `taskkill /T /F /PID`.
+
+## Learned in the field (2026-12-16..21)
+- **2026-12-16**: Git fails with "dubious ownership" when the Codex sandbox account owns `.git`. `delegate.mjs` injects `safe.directory` for that repo only in its own process tree.
+- **2026-12-16**: `agy --mode plan` exits 0 with an empty `.response` after a refused shell command. `delegate.mjs` turns empty/denied output into `STATUS: BLOCKED` (exit 2).
+- **2026-12-17**: Long app-managed paths break worktrees (`MAX_PATH`); `preflight.mjs` now checks path length.
+- **2026-12-17**: `agy` headless denies ungranted calls silently and prefix `command()` rules fail; `--settings` with `read_file(dir)` + `command(regex:...)` fixes both.
+- **2026-12-18**: Both `agy` and Codex hit blocked `.ps1` npm shims on Windows; `delegate.mjs` appends the `npm.cmd`/`npx.cmd`/`pnpm.cmd` hint for both agents.
+- **2026-12-18**: Git Bash rewrites `/mnt/c/...` for `wsl.exe`; use PowerShell or `MSYS_NO_PATHCONV=1`.
+- **2026-12-19**: RE2 `.` excluded newlines, denying multi-line `node -e` and aborting the whole `agy` turn (3.5 min lost). Fixed with `(?s)` in `DEFAULT_ALLOW`.
+- **2026-12-19**: `agy` runs granted commands unsandboxed unless `--sandbox` is set; `delegate.mjs` now passes `--sandbox` in write mode.
+- **2026-12-19**: Codex fails headless commands if user config sets `approval_policy=on-request`; `delegate.mjs` passes `-c approval_policy=never`. `-c model_reasoning_effort` shows deprecated in 0.177 help but works.
+- **2026-12-20**: Codex `read-only` sandbox blocks temp/cache writes, breaking Vitest and `tsc -b`; read-only reviewers must inspect files, not run test runners.
+- **2026-12-20**: Worktrees from `HEAD` contain committed files only (no `node_modules`); commit contracts first and tell agents to run `npm.cmd install` first.
+- **2026-12-20**: Unpinned shelf coordinates matched across agents only by luck — contracts must pin every shared number. In ROS, `ament_python` packages need `tests_require=['pytest']` or `colcon test` runs 0 tests; Claude must run `colcon test`.
+- **2026-12-21**: Cross-review caught 15 frontend + 5 backend real defects after both authors reported DONE with green tests; never skip the review loop.
+- **2026-12-21**: Added `--resume` (`codex exec resume` / `agy --conversation`) with `sessionId` in `meta.json`, `--allow-urls` (`read_url(domain)`) for research, and observed new `gemini-helium-{low..xhigh}` slugs in `agy models`.
