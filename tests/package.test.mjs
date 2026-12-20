@@ -45,3 +45,11 @@ test('skill files use LF line endings', () => {
     assert.ok(!fs.readFileSync(f, 'utf8').includes('\r\n'), `CRLF in ${path.relative(root, f)}`);
   }
 });
+
+test('trigger eval set is well formed and balanced', () => {
+  const evals = JSON.parse(fs.readFileSync(path.join(root, 'evals', 'triggers.json'), 'utf8'));
+  const yes = evals.cases.filter((c) => c.should_trigger === true).length;
+  const no = evals.cases.filter((c) => c.should_trigger === false).length;
+  assert.equal(yes + no, evals.cases.length);
+  assert.ok(yes >= 6 && no >= 6, `${yes} positive, ${no} negative`);
+});

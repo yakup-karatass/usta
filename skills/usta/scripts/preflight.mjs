@@ -12,6 +12,14 @@ import { fileURLToPath } from 'node:url';
 import { resolveAgent, VERSION } from './delegate.mjs';
 
 const REGISTRY_MAX_DAYS = 7;
+const QUOTA_WARN_PCT = 15;
+
+/** Parses `agy usage` (tab-separated: group, window, NN%, reset ISO). Only Gemini rows matter: Usta never routes to other models through agy. */
+export function parseAgyUsage(out) {
+  return String(out || '').split(/\r?\n/).map((l) => l.split('\t').map((c) => c.trim()))
+    .filter((c) => c.length >= 3 && /gemini/i.test(c[0]) && /^\d+%$/.test(c[2]))
+    .map((c) => ({ window: c[1].replace(/ Limit Remaining$/i, '').toLowerCase(), remaining: Number(c[2].slice(0, -1)), resets: c[3] || null }));
+}
 
 function runAgent(agent, args, timeout = 20_000) {
   try {
@@ -56,6 +64,14 @@ export function checks({ quick = false, cwd = process.cwd(), home = os.homedir()
       else detail += ` | models visible: ${n}`;
     }
     if (detail) add('OK', 'agy', detail);
+    if (!quick && detail) {
+      const q = parseAgyUsage(runAgent('agy', ['usage'], 30_000).out);
+      if (q.length) {
+        const low = q.filter((r) => r.remaining < QUOTA_WARN_PCT);
+        const text = q.map((r) => `${r.window} ${r.remaining}%${r.resets ? ` (resets ${r.resets})` : ''}`).join(', ');
+        add(low.length ? 'WARN' : 'OK', 'agy quota', low.length ? `${text} -> nearly spent: route new work to Codex or wait` : text);
+      }
+    }
   }
 
   const len = path.resolve(cwd).length;

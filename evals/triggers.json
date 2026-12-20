@@ -1,0 +1,22 @@
+{
+  "skill": "usta",
+  "note": "Trigger evaluation set for the SKILL.md description. should_trigger=true prompts must load the skill; false ones must not. Use with skill-creator's description optimizer or any with_skill/without_skill harness.",
+  "cases": [
+    { "prompt": "Build a full-stack todo app with an Express API, a React frontend and tests. Use Codex for the backend.", "should_trigger": true },
+    { "prompt": "usta: bu projeye kullanıcı girişi ekle, backend'i Codex'e frontend'i agy'ye ver", "should_trigger": true },
+    { "prompt": "Get a second opinion on this PR from another model before I merge it.", "should_trigger": true },
+    { "prompt": "Read this whole 400-file repo and give me an architecture summary, delegate the reading.", "should_trigger": true },
+    { "prompt": "Generate an app icon and a splash image for my Expo app with Codex imagegen.", "should_trigger": true },
+    { "prompt": "Split this migration of 120 files from CommonJS to ESM across subagents.", "should_trigger": true },
+    { "prompt": "Write a ROS 2 package and a Gazebo world for a patrol robot; parallelise the work.", "should_trigger": true },
+    { "prompt": "agy'yi subagent olarak kullanıp testleri yazdır", "should_trigger": true },
+    { "prompt": "Fix the typo in README line 12.", "should_trigger": false },
+    { "prompt": "What does this regex do: ^\\d{3}-\\d{4}$ ?", "should_trigger": false },
+    { "prompt": "Rename the variable `cnt` to `count` in utils.ts.", "should_trigger": false },
+    { "prompt": "Explain the difference between git merge and git rebase.", "should_trigger": false },
+    { "prompt": "Add a null check to the parseUser function.", "should_trigger": false },
+    { "prompt": "Write me a haiku about autumn.", "should_trigger": false },
+    { "prompt": "How do I install the Codex CLI?", "should_trigger": false },
+    { "prompt": "Summarise this 2-page PDF.", "should_trigger": false }
+  ]
+}

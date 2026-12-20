@@ -134,3 +134,12 @@ test('preflight --json exits 0 on warnings and 1 on failed login, while --quick 
   assert.equal(quick.codex.detail, 'codex 1.0');
   assert.equal(quick.agy.level, 'WARN');
 });
+
+test('parseAgyUsage keeps Gemini rows only and reads percentages', async () => {
+  const { parseAgyUsage } = await import('../skills/usta/scripts/preflight.mjs');
+  const out = 'Gemini Models\tWeekly Limit Remaining\t83%\t2026-12-22T20:44:50Z\r\nGemini Models\tFive Hour Limit Remaining\t9%\t2026-12-21T02:23:10Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\n';
+  const rows = parseAgyUsage(out);
+  assert.deepEqual(rows.map((r) => [r.window, r.remaining]), [['weekly', 83], ['five hour', 9]]);
+  assert.equal(rows[1].resets, '2026-12-21T02:23:10Z');
+  assert.deepEqual(parseAgyUsage('garbage'), []);
+});
