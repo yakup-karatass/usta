@@ -3,7 +3,7 @@
 ## Codex CLI (`codex`, npm `@openai/codex`)
 - Headless: `codex exec "<prompt>"`. Default sandbox is read-only.
 - Edits: `--sandbox workspace-write`. Never `danger-full-access`. `--full-auto` is deprecated/removed: do not use.
-- Model / effort: `-m <model>` and `-c model_reasoning_effort="<low|medium|high|xhigh|max|ultra>"` (ultra fans out to subagents; not on small models).
+- Model / effort: `-m <model>` and `-c model_reasoning_effort="<low|medium|high|xhigh|max|ultra>"` (ultra fans out to subagents; not on small models). `-c` is marked deprecated in 0.177 help but still works; no dedicated effort flag yet.
 - Final message to file: `-o <path>` (`--output-last-message`). JSON event stream: `--json`. Structured output: `--output-schema schema.json`.
 - Resume: `codex exec resume --last "<follow-up>"`.
 - Outside a git repo add `--skip-git-repo-check`.
@@ -20,9 +20,17 @@
 - Exit codes: 1 bad args/unknown model, 3 quota exhausted. `agy usage` shows remaining quota.
 - Skills: workspace `.agents/skills/`, global `~/.gemini/antigravity-cli/skills/`. Settings `~/.gemini/antigravity-cli/settings.json`. `/skills reload` in TUI.
 - Must be logged in once interactively (`agy`) before headless use.
+- Headless permissions: `-p` cannot ask, so every tool call that needs approval is silently denied (exit 0, empty `response`, `denied_actions` in the JSON). Grant up front with `--settings <file.json>` (session only, never saved; inline JSON breaks under PowerShell 5.1 quoting, so pass a file):
+  `{"permissions":{"allow":["read_file(C:\\abs\\dir)","command(regex:^(npm\\.cmd|node)( .*)?$)"]}}`
+  - `read_file(<abs dir>)` is a directory prefix. Needed for any file outside the launch dir (e.g. the brief in the main tree).
+  - `command(<x>)` matches the exact command line only; `command(npm)` does NOT allow `npm test`. Use `command(regex:<RE2>)`.
+  - `delegate.ps1` writes `agy-settings.json` into the run dir from `-AllowCommands`.
+- agy's shell on Windows is PowerShell with the user's execution policy: `npm`/`npx` resolve to blocked `.ps1` shims. Tell it to call `npm.cmd`/`npx.cmd`.
+- `--sandbox` restricts the terminal further; it does not replace allow rules.
 - Terms (Section 6): calling the unmodified CLI headless or as a subagent from another harness is permitted; reusing its OAuth tokens, modifying the runtime, using it as a raw model proxy, or sharing one account across people is not.
 
 ## Windows notes
+- Keep project paths short (e.g. `C:\dev\<proj>`). App-managed folders under `%LOCALAPPDATA%` can exceed MAX_PATH: git fails with "Filename too long", worktrees inherit the long path, `subst` does not help (git resolves the real path). `git config core.longpaths true` fixes git only, not every tool.
 - Call `codex.cmd` (npm shim) from scripts; `codex` works in interactive shells.
 - Pass long prompts by file: tell the agent "Read .usta/runs/<id>/task.md and do it". Avoid quoting multi-line text on the command line.
 - PowerShell 5.1: write files with `-Encoding UTF8`.

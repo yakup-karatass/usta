@@ -37,6 +37,11 @@ if ($agy) {
 $git = Get-Command git -ErrorAction SilentlyContinue
 Line ([bool]$git) 'git' $(if ($git) { (& git --version) } else { 'not on PATH (needed for diff checks and worktrees)' })
 
+# project path length (node_modules + worktrees under a long root break MAX_PATH tools)
+$cwd = (Get-Location).Path
+$okPath = $cwd.Length -le 80
+Line $okPath 'path' ("$($cwd.Length) chars" + $(if (-not $okPath) { ' -> too long for worktrees/node_modules; use a short root like C:\dev\<proj>' } else { '' }))
+
 # registry
 $dir = Join-Path $env:USERPROFILE '.usta'
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }

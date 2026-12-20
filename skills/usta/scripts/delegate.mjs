@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+// Usta delegate: run one brief with Codex CLI or Antigravity CLI (agy) and collect a compact result.
+// Zero dependencies. Node >= 18. Windows, macOS, Linux.
+//
+//   node delegate.mjs --agent codex|agy --run-dir <dir> [--access read|write] [--model <slug>]
+//        [--effort low|medium|high|xhigh|max|ultra] [--timeout-min 30] [--work-dir <dir>]
+//        [--allow-commands <regex>] [--dry-run] [--json]
+//
+// Expects <run-dir>/task.md. Writes report.md, stdout.log, stderr.log, git-before.txt, git-after.txt,
+// diff-stat.txt, meta.json (and agy-settings.json for agy) into the run dir, appends one line to
+// <work-dir>/.usta/log.md, and prints a summary of at most ~15 lines.
+// Exit codes: 0 done, 2 blocked/empty, 3 quota or auth, 64 bad usage, 124 timeout, other = agent exit code.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const VERSION = '2.0.0';
+const IS_WIN = process.platform === 'win32';
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+// Commands agy may run headless. agy cannot ask in -p mode and plain command(<prefix>) rules
+// match the exact command line only, so we grant one RE2 regex.
+export const DEFAULT_ALLOW =
+  '^(node|npm|npm\\.cmd|npx|npx\\.cmd|pnpm|pnpm\\.cmd|yarn|yarn\\.cmd|bun|deno|tsc|python|python3|py|pytest|uv|pip|cargo|go|dotnet|java|gradle|gradlew|\\./gradlew|\\.\\\\gradlew\\.bat|flutter|dart|make|cmake|ctest|git (status|diff|log|show|blame))( .*)?$';
+
+export function parseArgs(argv) {
+  const o = { access: 'read', timeoutMin: 30, workDir: process.cwd(), allowCommands: DEFAULT_ALLOW, model: '', effort: '' };
+  const takes = { '--agent': 'agent', '--run-dir': 'runDir', '--access': 'access', '--model': 'model', '--effort': 'effort',
+    '--timeout-min': 'timeoutMin', '--work-dir': 'workDir', '--allow-commands': 'allowCommands' };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--json') o.json = true;
+    else if (a === '--version') o.version = true;
+    else if (a === '-h' || a === '--help') o.help = true;
+    else if (takes[a]) {
+      if (i + 1 >= argv.length) throw new UsageError(`${a} needs a value`);
+      o[takes[a]] = argv[++i];
+    } else throw new UsageError(`unknown argument: ${a}`);
+  }
+  if (o.help || o.version) return o;
+  if (!['codex', 'agy'].includes(o.agent)) throw new UsageError('--agent must be codex or agy');
+  if (!o.runDir) throw new UsageError('--run-dir is required');
+  if (!['read', 'write'].includes(o.access)) throw new UsageError('--access must be read or write');
+  if (o.effort && !EFFORTS.includes(o.effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(', ')}`);
+  o.timeoutMin = Number(o.timeoutMin);
+  if (!(o.timeoutMin > 0)) throw new UsageError('--timeout-min must be a positive number');
+  return o;
+}
+
+export class UsageError extends Error {}
+
+function which(name) {
+  const exts = IS_WIN ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').map((e) => e.toLowerCase()) : [''];
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of IS_WIN ? ['', ...exts] : exts) {
+      const p = path.join(dir, name + ext);
+      try { if (fs.statSync(p).isFile() && (IS_WIN ? ext !== '' : true)) return p; } catch { /* next */ }
+    }
+  }
+  return null;
+}
+
+// Resolve how to launch an agent: returns { cmd, pre } where pre are args before the agent's own args.
+export function resolveAgent(agent) {
+  const override = process.env[agent === 'codex' ? 'USTA_CODEX_BIN' : 'USTA_AGY_BIN'];
+  if (override) return launcherFor(override);
+  if (agent === 'codex') {
+    // On Windows the npm shim is a .cmd; launching node + codex.js avoids cmd.exe quoting problems.
+    if (IS_WIN) {
+      const npm = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'npm.cmd root -g'], { encoding: 'utf8', windowsHide: true });
+      const js = path.join((npm.stdout || '').trim(), '@openai', 'codex', 'bin', 'codex.js');
+      if (npm.status === 0 && fs.existsSync(js)) return { cmd: process.execPath, pre: [js] };
+    }
+    const p = which('codex');
+    if (p) return launcherFor(p);
+    throw new Error('codex not found on PATH (npm install -g @openai/codex)');
+  }
+  const candidates = [which('agy'),
+    IS_WIN && process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'),
+    path.join(os.homedir(), '.local', 'bin', 'agy')].filter(Boolean);
+  for (const c of candidates) if (fs.existsSync(c)) return launcherFor(c);
+  throw new Error('agy not found (PATH, %LOCALAPPDATA%\\agy\\bin, ~/.local/bin)');
+}
+
+function launcherFor(p) {
+  const ext = path.extname(p).toLowerCase();
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs') return { cmd: process.execPath, pre: [p] };
+  if (IS_WIN && (ext === '.cmd' || ext === '.bat')) return { cmd: process.env.ComSpec || 'cmd.exe', pre: ['/d', '/s', '/c', p], viaCmd: true };
+  return { cmd: p, pre: [] };
+}
+
+export function buildArgs(o, paths) {
+  const { taskFile, report, runDir, workDir, settingsFile } = paths;
+  let prompt = `Read the task brief at '${taskFile}' and complete it exactly as specified. Stay inside the allowed scope. Your final message must be the report in the format the brief defines.`;
+  if (o.agent === 'codex') {
+    const args = ['exec', '--skip-git-repo-check', '--sandbox', o.access === 'write' ? 'workspace-write' : 'read-only'];
+    if (o.model) args.push('-m', o.model);
+    if (o.effort) args.push('-c', `model_reasoning_effort=${o.effort}`);
+    args.push('-o', report, prompt);
+    return { args, settings: null };
+  }
+  const mode = o.access === 'write' ? 'accept-edits' : 'plan';
+  if (mode === 'plan') prompt += ' Shell commands are refused in this mode: use only your file viewing and search tools, and answer in this one turn.';
+  else if (o.allowCommands) {
+    prompt += ` Only shell commands matching this regex are allowed; others are denied without asking: ${o.allowCommands}`;
+    if (IS_WIN) prompt += ' Your shell is PowerShell: call npm.cmd / npx.cmd / pnpm.cmd (script shims are blocked).';
+  }
+  const grants = [`read_file(${workDir})`, `read_file(${runDir})`];
+  if (mode !== 'plan' && o.allowCommands) grants.push(`command(regex:${o.allowCommands})`);
+  const args = ['-p', prompt, '--mode', mode, '--output-format', 'json', '--settings', settingsFile];
+  if (o.model) args.push('--model', o.model);
+  if (o.effort) args.push('--effort', o.effort);
+  return { args, settings: { permissions: { allow: grants } } };
+}
+
+// Quote for cmd.exe /s /c when we must go through a .cmd shim.
+function cmdQuote(s) {
+  if (s === '') return '""';
+  if (!/[\s"&|<>^%()!]/.test(s)) return s;
+  return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"%"') + '"';
+}
+
+function git(cwd, args) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: process.env });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function findGitTop(dir) {
+  let d = path.resolve(dir);
+  for (;;) {
+    if (fs.existsSync(path.join(d, '.git'))) return d;
+    const up = path.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+}
+
+export function normaliseAgy(raw) {
+  try {
+    const j = JSON.parse(raw.trim().split(/\r?\n/).filter(Boolean).pop() || '');
+    if (j.response) return String(j.response);
+    if (j.error) return `STATUS: BLOCKED\nAGY ERROR: ${typeof j.error === 'string' ? j.error : JSON.stringify(j.error)}`;
+    const denied = (j.denied_actions || []).map((d) => d.display_name || d.action).join(', ');
+    return `STATUS: BLOCKED\nagy returned an empty answer. Denied actions: ${denied || 'none'}.` +
+      (denied ? ' Grant them (delegate --allow-commands, or a read_file dir) or switch access mode.' : '');
+  } catch {
+    return raw;
+  }
+}
+
+export function detectQuota(agent, exitCode, stderr, stdout) {
+  if (agent === 'agy' && exitCode === 3) return 'agy quota exhausted (exit 3). Check `agy usage`.';
+  const text = `${stderr}\n${stdout}`;
+  if (/usage limit|rate limit reached|quota (exceeded|exhausted)|insufficient_quota/i.test(text)) return `${agent} usage limit reached.`;
+  if (/not logged in|please (log|sign) ?in|unauthori[sz]ed|401/i.test(text) && exitCode !== 0) return `${agent} is not signed in. Run \`${agent === 'codex' ? 'codex login' : 'agy'}\` once interactively.`;
+  return null;
+}
+
+function killTree(child) {
+  if (!child.pid) return;
+  if (IS_WIN) spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
+  else { try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } } }
+}
+
+const write = (p, s) => fs.writeFileSync(p, s, 'utf8');
+
+export async function run(o) {
+  const workDir = path.resolve(o.workDir);
+  const runDir = path.resolve(workDir, o.runDir);
+  const taskFile = path.join(runDir, 'task.md');
+  if (!fs.existsSync(taskFile)) throw new UsageError(`brief not found: ${taskFile}`);
+  const p = { taskFile, runDir, workDir, report: path.join(runDir, 'report.md'), settingsFile: path.join(runDir, 'agy-settings.json'),
+    outLog: path.join(runDir, 'stdout.log'), errLog: path.join(runDir, 'stderr.log') };
+
+  const launcher = resolveAgent(o.agent);
+  const { args, settings } = buildArgs(o, p);
+  const fullArgs = [...launcher.pre, ...args];
+  if (o.dryRun) return { dryRun: true, cmd: launcher.cmd, args: fullArgs, settings };
+  if (settings) write(p.settingsFile, JSON.stringify(settings, null, 2));
+
+  // Git refuses a repo owned by another OS account ("dubious ownership"; the Codex sandbox account can own .git).
+  // Trust only this repo, only for this process tree.
+  const top = findGitTop(workDir);
+  if (top && !process.env.GIT_CONFIG_COUNT) {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: top.replace(/\\/g, '/') });
+  }
+  const before = top ? git(workDir, ['status', '--porcelain']) : null;
+  if (before !== null) write(path.join(runDir, 'git-before.txt'), before);
+  try { fs.rmSync(p.report, { force: true }); } catch { /* ignore */ }
+
+  const start = Date.now();
+  const out = fs.openSync(p.outLog, 'w');
+  const err = fs.openSync(p.errLog, 'w');
+  const spawnOpts = { cwd: workDir, stdio: ['ignore', out, err], detached: !IS_WIN, windowsHide: true };
+  let child;
+  if (launcher.viaCmd) {
+    const line = [launcher.pre[3], ...args].map(cmdQuote).join(' ');
+    child = spawn(launcher.cmd, ['/d', '/s', '/c', `"${line}"`], { ...spawnOpts, windowsVerbatimArguments: true });
+  } else child = spawn(launcher.cmd, fullArgs, spawnOpts);
+
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; killTree(child); }, o.timeoutMin * 60_000);
+  const exitCode = await new Promise((resolve) => {
+    child.on('error', (e) => { fs.appendFileSync(p.errLog, `spawn error: ${e.message}\n`); resolve(127); });
+    child.on('exit', (code, sig) => resolve(code ?? (sig ? 128 : 1)));
+  });
+  clearTimeout(timer);
+  fs.closeSync(out); fs.closeSync(err);
+  const minutes = Math.round((Date.now() - start) / 6000) / 10;
+
+  const stdout = fs.readFileSync(p.outLog, 'utf8');
+  const stderr = fs.readFileSync(p.errLog, 'utf8');
+  if (o.agent === 'agy') write(p.report, normaliseAgy(stdout));
+  if (!fs.existsSync(p.report) || fs.statSync(p.report).size === 0) {
+    write(p.report, `STATUS: BLOCKED\nNo final report produced. See stdout.log / stderr.log.`);
+  }
+  const quota = detectQuota(o.agent, exitCode, stderr, stdout);
+
+  let changed = [];
+  let gitChecked = false;
+  if (before !== null) {
+    const after = git(workDir, ['status', '--porcelain']);
+    if (after !== null) {
+      gitChecked = true;
+      write(path.join(runDir, 'git-after.txt'), after);
+      const b = new Set(before.split('\n'));
+      changed = after.split('\n').filter((l) => l && !b.has(l));
+      const stat = git(workDir, ['diff', '--stat']) || '';
+      write(path.join(runDir, 'diff-stat.txt'), `${stat}\n--- new/changed vs. before run ---\n${changed.join('\n')}\n`);
+    }
+  }
+
+  const reportText = fs.readFileSync(p.report, 'utf8');
+  const statusLine = (reportText.match(/^\s*\**STATUS:?\**:?\s*(.*)$/mi) || [])[0]?.trim() || 'STATUS: (not stated)';
+  const status = /BLOCKED/i.test(statusLine) ? 'BLOCKED' : /PARTIAL/i.test(statusLine) ? 'PARTIAL' : /DONE/i.test(statusLine) ? 'DONE' : 'UNKNOWN';
+  let code = timedOut ? 124 : quota ? 3 : exitCode !== 0 ? exitCode : status === 'BLOCKED' || status === 'UNKNOWN' ? 2 : 0;
+
+  const meta = { version: VERSION, agent: o.agent, model: o.model || null, effort: o.effort || null, access: o.access, exit: exitCode,
+    code, status, timedOut, quota, minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
+  write(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
+
+  // One log line per run, in the project the agent worked on.
+  try {
+    const logDir = path.join(top || workDir, '.usta');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(path.join(logDir, 'log.md'),
+      `- ${meta.when} | ${path.basename(runDir)} | ${o.agent} ${o.model || 'default'}/${o.effort || 'default'} ${o.access} | ${status} | exit ${code} | ${minutes} min | ${changed.length} changed\n`);
+  } catch { /* logging is best effort */ }
+
+  return { ...meta, runDir, statusLine, changedList: changed, stderrTail: stderr.trim().split(/\r?\n/).slice(-5) };
+}
+
+export function summarise(r) {
+  const lines = [`[${r.agent}] code=${r.code} exit=${r.exit} timedOut=${r.timedOut} minutes=${r.minutes} access=${r.access} model=${r.model || 'default'} effort=${r.effort || 'default'}`,
+    r.statusLine];
+  if (r.quota) lines.push(`QUOTA/AUTH: ${r.quota} Stop using this agent for the session; tell the user.`);
+  if (!r.gitChecked) lines.push('WARNING: no git snapshot, scope was NOT checked. Review changed files by hand.');
+  lines.push(`changed entries: ${r.changed}`);
+  for (const c of r.changedList.slice(0, 10)) lines.push(`  ${c}`);
+  if (r.changed > 10) lines.push('  ... see diff-stat.txt');
+  if (r.exit !== 0 && r.stderrTail.length) lines.push('--- stderr (last 5 lines) ---', ...r.stderrTail);
+  lines.push(`run dir: ${r.runDir}`);
+  return lines.join('\n');
+}
+
+const HELP = `usage: node delegate.mjs --agent codex|agy --run-dir <dir> [--access read|write] [--model <slug>]
+       [--effort ${EFFORTS.join('|')}] [--timeout-min 30] [--work-dir <dir>] [--allow-commands <regex>] [--dry-run] [--json]`;
+
+async function main() {
+  let o;
+  try { o = parseArgs(process.argv.slice(2)); } catch (e) { console.error(`${e.message}\n${HELP}`); process.exit(64); }
+  if (o.help) { console.log(HELP); return; }
+  if (o.version) { console.log(VERSION); return; }
+  try {
+    const r = await run(o);
+    if (r.dryRun) { console.log(JSON.stringify(r, null, 2)); return; }
+    console.log(o.json ? JSON.stringify(r, null, 2) : summarise(r));
+    process.exit(r.code);
+  } catch (e) {
+    console.error(e instanceof UsageError ? `${e.message}\n${HELP}` : `delegate failed: ${e.message}`);
+    process.exit(e instanceof UsageError ? 64 : 1);
+  }
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) main();

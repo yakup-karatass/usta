@@ -15,7 +15,10 @@ param(
   [string]$Model = '',
   [ValidateSet('', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')][string]$Effort = '',
   [int]$TimeoutMin = 30,
-  [string]$WorkDir = (Get-Location).Path
+  [string]$WorkDir = (Get-Location).Path,
+  # agy only: regex (RE2) for shell commands the agent may run headless. Headless agy cannot ask,
+  # so any command not matched is silently denied. Plain prefix rules do not match; regex rules do.
+  [string]$AllowCommands = '^(node|npm|npm\.cmd|npx|npx\.cmd|pnpm|pnpm\.cmd|python|py|pytest|uv|cargo|go|dotnet|flutter|dart|gradle|gradlew|\.\\gradlew\.bat|git (status|diff|log|show))( .*)?$'
 )
 
 # 'Continue' so warnings that native tools (npm, git) print to stderr never abort the run.
@@ -93,7 +96,14 @@ if ($Agent -eq 'codex') {
   if (-not (Test-Path $exe)) { throw 'agy not found (PATH or %LOCALAPPDATA%\agy\bin)' }
   $mode = if ($Access -eq 'write') { 'accept-edits' } else { 'plan' }
   if ($mode -eq 'plan') { $prompt += ' Shell commands are refused in this mode: use only your file viewing and search tools, and answer in this one turn.' }
-  foreach ($a in @('-p', $prompt, '--mode', $mode, '--output-format', 'json')) { $argList.Add($a) }
+  else { $prompt += ' Your shell is PowerShell: call npm.cmd / npx.cmd / pnpm.cmd (script shims are blocked). Only commands matching this regex are allowed, others are denied without asking: ' + $AllowCommands }
+  # Headless agy cannot prompt, so grant what the brief needs up front, for this run only (--settings is never saved).
+  # read_file takes a directory prefix; the brief usually lives outside the worktree.
+  $grants = @("read_file($WorkDir)", "read_file($RunDir)")
+  if ($mode -ne 'plan' -and $AllowCommands) { $grants += "command(regex:$AllowCommands)" }
+  $settingsFile = Join-Path $RunDir 'agy-settings.json'
+  Write-Utf8 $settingsFile (@{ permissions = @{ allow = $grants } } | ConvertTo-Json -Depth 4)
+  foreach ($a in @('-p', $prompt, '--mode', $mode, '--output-format', 'json', '--settings', $settingsFile)) { $argList.Add($a) }
   if ($Model) { $argList.Add('--model'); $argList.Add($Model) }
   if ($Effort) { $argList.Add('--effort'); $argList.Add($Effort) }
 }
