@@ -1,0 +1,15 @@
+{
+  "name": "usta",
+  "description": "Usta: Claude as orchestrator, Codex and Antigravity as subagents.",
+  "owner": { "name": "OWNER" },
+  "plugins": [
+    {
+      "name": "usta",
+      "description": "Claude orchestrates OpenAI Codex CLI and Google Antigravity CLI (agy) as subagents with contracts, worktrees, verification and cross-model review.",
+      "category": "development",
+      "source": "./",
+      "homepage": "https://github.com/OWNER/usta",
+      "license": "MIT"
+    }
+  ]
+}

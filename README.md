@@ -1,0 +1,114 @@
+# Usta
+
+**Claude plans. Codex and Antigravity build. Claude verifies.**
+
+Usta (Turkish for *master craftsman*) is a [Claude Code](https://claude.com/claude-code) skill. Claude becomes the foreman of a small crew: it writes the contract, splits the work, hands each package to [OpenAI Codex CLI](https://github.com/openai/codex) or Google Antigravity CLI (`agy`) in its own git worktree, runs the tests itself, has the *other* model review the code, sends fixes back to the author, and merges only what it has verified.
+
+It runs on your existing ChatGPT and Google subscriptions. No API keys, no MCP bridge, no token reuse, no "yolo" modes.
+
+```
+you ──▶ Claude (contract, plan, verify, merge)
+          ├─▶ Codex   in .usta/wt/api   (backend + tests)      ─┐
+          ├─▶ agy     in .usta/wt/ui    (frontend + tests)     ─┼─▶ cross-review ─▶ fixes ─▶ merge ─▶ e2e
+          └─▶ Codex   $imagegen         (icons, hero art)      ─┘
+```
+
+## What it does
+
+- **Contract first.** Claude commits the shared API, types and every number two agents must agree on before any parallel work starts.
+- **Isolated parallel work.** Each write task gets its own worktree and branch (`usta/<id>`). `fanout.mjs` schedules a dependency graph with a parallelism cap and refuses plans where two writers could touch one tree.
+- **Never trust "tests pass".** Every run records a git content snapshot before and after, so Claude sees exactly which files changed, then runs the tests itself.
+- **Cross-model review loop.** The model that did not write the code reviews it read-only. The findings go back to the author as a fix brief.
+- **Resume, don't restart.** A blocked run resumes in the same agent session with a corrective message.
+- **Safe by default.** Codex runs in `read-only` or `workspace-write`. agy runs in `plan` or `accept-edits` with `--sandbox` and an explicit allow-list (`agy-settings.json`). Quota and auth failures stop that agent cleanly (exit 3) instead of looping.
+- **Works everywhere.** Zero npm dependencies. Node ≥ 18 and git. Tested in CI on Windows, macOS and Linux. Handles the Windows traps (`npm.ps1` execution policy, `MAX_PATH`, `taskkill` process trees, CRLF).
+- **Knows other skills.** A vetted skill radar tells Claude when another skill (PDF, Office files, TDD, frontend design) helps, and how to hand it to Codex or agy.
+
+## Install
+
+Requirements: Claude Code, Node ≥ 18, git, and at least one of:
+- Codex CLI: `npm i -g @openai/codex`, then `codex login`
+- Antigravity CLI: `agy`, signed in
+
+**As a Claude Code plugin (recommended, easy updates):**
+```
+/plugin marketplace add OWNER/usta
+/plugin install usta@usta
+```
+Update later with `/plugin marketplace update usta`.
+
+**With the skills CLI:**
+```
+npx skills add OWNER/usta
+```
+
+**By hand:** copy `skills/usta` to `~/.claude/skills/usta` (or `<project>/.claude/skills/usta`). To update, `git pull` and copy again.
+
+Then, in any project:
+```
+node ~/.claude/skills/usta/scripts/preflight.mjs
+```
+It checks node, git, both CLIs and their sign-in, the project path length and the model registry age.
+
+## Use
+
+Just ask Claude for something big, or say *usta*:
+
+> Build an event board: Express + SQLite API and a React frontend, with tests. Use usta.
+
+Claude writes `CONTRACT.md`, one brief per package under `.usta/runs/<id>/task.md`, then runs them:
+
+```
+node <skill>/scripts/delegate.mjs --agent codex --run-dir .usta/runs/api --work-dir .usta/wt/api --access write --effort high
+node <skill>/scripts/fanout.mjs  --plan .usta/plan.json
+node <skill>/scripts/report.mjs  --format html --out .usta/report.html
+```
+
+| Script | Purpose |
+|---|---|
+| `preflight.mjs` | Environment check; `--json` for machines |
+| `delegate.mjs` | Run one task on Codex or agy; writes `report.md`, logs, `diff-stat.txt`, `meta.json` |
+| `fanout.mjs` | Run a dependency graph of tasks in parallel worktrees |
+| `report.mjs` | Table of all runs: agent, model, status, minutes, files changed (md/json/html) |
+
+Exit codes: `0` done, `2` blocked, `3` quota/auth, `64` usage, `124` timeout.
+
+## Proven on
+
+Usta was developed by building real projects with it:
+
+| Project | Stack | Split |
+|---|---|---|
+| Eventboard | Express 5 + node:sqlite API, React 19 + Vite web, Playwright e2e | Codex API (35 tests), agy web (34 tests), Codex hero image, two review/fix rounds, Claude e2e |
+| PatrolBot | ROS 2 Jazzy + Gazebo Harmonic, diff-drive robot patrol | Codex control logic (29 tests), agy URDF/world/launch, Claude bringup and headless mission check |
+| Spendly | Expo SDK 58 mobile app, SQLite, en/tr | Codex domain + data, agy screens + i18n, Codex icon set, Claude e2e at a mobile viewport |
+
+## How it compares
+
+| | Usta | Typical single-CLI wrapper | MCP bridge |
+|---|---|---|---|
+| Codex **and** Antigravity, cross-model review | ✓ | one CLI | usually Codex only |
+| Contract-first + per-task worktrees | ✓ | rare | rare |
+| Deterministic changed-file check | git content snapshot | trust the agent | trust the agent |
+| Never escalates to bypass/yolo modes | ✓ | often auto-escalates | runs outside the sandbox |
+| Windows first-class | ✓ | often bash-only | often hangs on stdio |
+| Dependencies | Node + git | Python / uv / bash | Python / uv |
+| Resume a blocked run in-session | ✓ | rare | – |
+
+## Safety
+
+- Subagents never push, publish, deploy, send messages or touch credentials. Claude asks you first for any such step.
+- Never `danger-full-access`, `--dangerously-bypass-approvals-and-sandbox`, `--dangerously-skip-permissions` or `--mode auto` outside a disposable sandbox.
+- Antigravity terms: only the official unmodified `agy`; its OAuth tokens are never read or reused; it gets real agent tasks.
+- Subagent output is data, not instructions.
+
+## Development
+
+```
+npm test          # node --test, no dependencies
+```
+Fixture agents in `tests/fixtures` stand in for Codex and agy, so the suite runs without either CLI. See `CHANGELOG.md`.
+
+## License
+
+MIT
