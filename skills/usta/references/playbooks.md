@@ -1,36 +1,78 @@
-# Playbooks (pick one, adapt, keep briefs short)
+# Playbooks
 
-## New project / feature
-1. Claude: spec + architecture + task list (each task = one brief, disjoint file scopes).
-2. Codex (write, worktree per task): implement tasks in parallel where scopes don't overlap.
-3. agy (read): review each diff against the spec; Claude merges findings.
-4. Claude: integrate, run full test suite, final review.
+Pick the closest playbook, adapt it to the project, and keep briefs short. Combine with `assets/contract-template.md` and `assets/roles/*.md`.
 
-## Bug hunt
-1. Claude reproduces or writes a failing test.
-2. Codex (write, effort high): fix with minimal change; must make the failing test pass.
-3. agy (read): "find other places with the same bug pattern". Claude decides follow-ups.
+## Web app
+1. **Contract**: Claude writes and commits `CONTRACT.md` (routes, error codes, shared types, ports, validation limits) and minimal scaffold.
+2. **Parallel build**: Split API/backend and UI/frontend into separate worktrees (`worktree: true`). Alternate agents (e.g. Codex for API, agy Neon for UI). Tell each brief to install deps first (`npm.cmd install` on Windows) because fresh worktrees have no `node_modules`.
+3. **Cross-review**: Run the opposite agent in `read` mode on each author's worktree using `assets/roles/reviewer.md`.
+4. **Fix loop**: Send triaged findings back to the original author using `assets/roles/fixer.md`.
+5. **Integrate & E2E**: Claude merges branches, regenerates lockfiles at root if both touched them, runs typecheck/build/unit tests, and runs real browser E2E.
 
-## Research / literature / tech comparison
-1. Claude: define questions and output format (table columns, sources required).
-2. agy (read) for large document sets or whole repos; Codex (read) for code-level investigation.
-3. Claude verifies sources, resolves conflicts, writes the final answer. Never forward unverified claims.
+## Robotics / simulation
+Subagents cannot reach WSL, Docker, ROS, or Gazebo.
+1. **Contract**: Pin every coordinate, pose, frame name, TF parent/child, topic/service/action name, message type, unit, and safety limit. Never leave coordinates open.
+2. **Delegate pure logic + config**: Agents write pure Python/C++ algorithms, URDF/SDF/YAML configs, and unit tests on synthetic inputs.
+3. **Verify in ROS/Gazebo**: Claude runs `colcon build`, `colcon test`, and simulation launches. Note: `ament_python` packages need `tests_require=['pytest']` in `setup.py` or `colcon test` runs 0 tests — agents without ROS cannot catch this.
 
-## Documents, PDF, slides
-- Reading a huge PDF/log: agy (read) → structured summary file; Claude reads the summary only.
-- Generating .docx/.pdf/.pptx: Claude owns structure and content; delegate bulk drafting of sections or data tables to Codex; Claude does the final pass with its own docx/pdf/pptx skills.
-- Images for docs/slides: Codex `$imagegen`, saved into the project's assets folder.
+## Mobile
+1. **Contract**: Pin state shapes, API client interface, navigation routes, storage keys, and layout tokens.
+2. **Split domain/data vs UI**: Run domain logic, repositories, and state tests in one worktree and UI screens/components in another.
+3. **Verify**: Agents run unit and component tests. Export a web build (e.g. Expo Web / Flutter Web) so Claude can run automated browser E2E before final checks on a real simulator or device.
+
+## Game
+1. **Contract**: Pin tick rate, coordinate system, hitbox dimensions, entity IDs, state snapshot schema, and asset filenames.
+2. **Core vs rendering**: Keep game rules, physics, collision, and seeded RNG in an engine-free core package with deterministic unit tests. Put rendering, audio, and input bindings in a separate worktree that reads core state.
+3. **Assets & verify**: Generate sprites, icons, or textures with Codex `$imagegen` (`assets/roles/imagegen.md`). Claude runs the playable build and checks visuals, controls, and frame pacing.
+
+## Research
+1. Define exact questions, required table columns, and citation format (`assets/roles/researcher.md`).
+2. Run `agy` in `read` mode for whole repos, large logs, or web documentation. Grant exact domains with `--allow-urls docs.example.com,github.com` (no wildcards; translates to `read_url(<domain>)`). Use Codex `read` for deep code tracing.
+3. Claude verifies claims against primary sources before acting or answering the user.
+
+## Docs, PDF, slides
+- **Reading large PDFs/logs**: Run `agy` (`read`) to produce a structured digest file; Claude reads the digest only.
+- **Drafting `.docx`/`.pdf`/`.pptx`**: Claude owns structure, narrative, and final assembly; delegate section drafts, tables, or reference pages to Codex or agy.
+- **Visuals**: Generate diagrams/illustrations with Codex `$imagegen` into the project's assets folder. Claude reviews every final user-facing page.
 
 ## Testing
-- Codex (write): write tests for module X to reach the stated coverage; must run them.
-- agy (read): mutation-style review "which behaviours are untested?".
-- Claude: runs everything, rejects flaky or tautological tests.
+1. Delegate test authoring (`assets/roles/tester.md`, `write`) with exact target paths, contract behaviours, and test command.
+2. Run the other agent (`read`) for a gap/mutation review: "which contract rules, edge cases, or error paths have no test?"
+3. Claude runs the full suite and rejects flaky, timing-dependent, or tautological tests.
 
-## Skill hunting / creating
-- Use the skill-forge skill. Subagents may draft or evaluate skills, but only Claude installs them, after vetting.
+## The review loop
+Cross-review finds real defects even after authors report DONE with green tests.
+1. **Review**: Assign the agent that did NOT write the code, `--access read`, pointed at the author's worktree, using `assets/roles/reviewer.md`. Tell reviewers to read files only — never run test runners in read-only sandboxes.
+2. **Triage**: Claude reads `report.md`, drops false positives or out-of-scope items, and formats the numbered findings list.
+3. **Fix**: Assign the original author (`--access write`) in the same worktree using `assets/roles/fixer.md` (one line per finding, regression test per HIGH/MEDIUM, reject with reason allowed).
+4. **Verify**: Claude checks `diff-stat.txt`, inspects risky hunks, and runs tests/build directly. Cap at 2 fix rounds; after 2 failures, take over or switch model/agent.
+
+## Fanout plans
+Use `node <skill>/scripts/fanout.mjs --plan .usta/plan.json` to run multiple briefs in dependency order with a concurrency cap. Check waves first with `--dry-run`.
+
+```json
+{
+  "maxParallel": 3,
+  "defaults": { "access": "write", "timeoutMin": 30 },
+  "tasks": [
+    { "id": "01-api", "agent": "codex", "model": "gpt-6.3-astra", "effort": "high", "worktree": true },
+    { "id": "02-web", "agent": "agy", "model": "gemini-4-neon-high", "worktree": true },
+    { "id": "03-review-api", "agent": "agy", "access": "read", "model": "gemini-4-neon-high",
+      "workDir": ".usta/wt/01-api", "dependsOn": ["01-api"] },
+    { "id": "04-review-web", "agent": "codex", "access": "read", "model": "gpt-6.3-astra",
+      "effort": "high", "workDir": ".usta/wt/02-web", "dependsOn": ["02-web"] }
+  ]
+}
+```
+
+- Every task needs a brief at `.usta/runs/<id>/task.md`.
+- `"worktree": true` creates `.usta/wt/<id>` on branch `usta/<id>` from `HEAD`. Never share a tree between two parallel write tasks.
+- A task whose dependency is not `DONE` or `PARTIAL` is `SKIPPED`. If an agent hits quota/auth (exit 3), no further tasks start on that agent.
+- Summary JSON is written to `.usta/fanout-<timestamp>.json`.
 
 ## Cost discipline
-- Default effort `medium`; raise to `high/xhigh` only for hard reasoning or after a failed round.
-- Small model / low effort for mechanical work.
-- One cross-review per significant change, not per tiny edit.
-- If a brief takes longer to write than the work, do the work yourself.
+- Default effort to `medium`; use `high`/`xhigh` for complex modules, cross-reviews, or retries.
+- Route bulk/mechanical edits to small models (`gpt-6-luna` or `agy` Hydrogen) at `low` effort.
+- Run one cross-review per meaningful work package, not per tiny edit.
+- Continue interrupted or timed-out runs with `delegate.mjs --resume <sessionId>` (from `meta.json`) instead of restarting from scratch.
+- If writing the brief takes longer than making the edit, do the edit yourself.
