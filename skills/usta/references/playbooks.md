@@ -50,6 +50,9 @@ Cross-review finds real defects even after authors report DONE with green tests.
 3. **Fix**: Assign the original author (`--access write`) in the same worktree using `assets/roles/fixer.md` (one line per finding, regression test per HIGH/MEDIUM, reject with reason allowed).
 4. **Verify**: Claude checks `diff-stat.txt`, inspects risky hunks, and runs tests/build directly. Cap at 2 fix rounds; after 2 failures, take over or switch model/agent.
 
+## Acceptance tests that bite back
+A hard acceptance test in a brief ("the bot must reach 30 points") can push an agent to quietly bend the contract to pass it (in Orbit Hop, Codex squeezed planet placement into a narrow column). In every brief with such a test, add "Do not narrow or change any contract rule to make this test pass; report the conflict instead", and read the report's DECISIONS section as carefully as the diff.
+
 ## Worktree pitfalls
 - Test runners scan `.usta/wt/**` from the main checkout and run every test twice; exclude it (`<rootDir>/.usta/` in Jest, `exclude: ['.usta/**']` in Vitest). An unrooted `/.usta/` pattern also matches inside the worktree itself and hides all tests there.
 - Tool state folders (`.omc/`, `.cache/`) end up in `git add -A`; ignore them before the first commit.
