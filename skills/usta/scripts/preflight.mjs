@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// Usta preflight: are codex, agy, git and node ready? Is the project path safe? Is the model registry fresh?
+// Read-only except creating ~/.usta if missing. Zero dependencies. Prints one line per check.
+//   node preflight.mjs [--json] [--quick]     (--quick skips the slower sign-in probes)
+// Exit code: 0 all OK, 1 at least one FAIL (WARN does not fail).
+
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveAgent, VERSION } from './delegate.mjs';
+
+const IS_WIN = process.platform === 'win32';
+const REGISTRY_MAX_DAYS = 7;
+
+function runAgent(agent, args, timeout = 20_000) {
+  try {
+    const l = resolveAgent(agent);
+    const r = spawnSync(l.cmd, [...l.pre, ...args], { encoding: 'utf8', timeout, windowsHide: true });
+    return { ok: r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}`.trim(), status: r.status };
+  } catch (e) {
+    return { ok: false, out: e.message, missing: true };
+  }
+}
+
+export function checks({ quick = false, cwd = process.cwd(), home = os.homedir() } = {}) {
+  const res = [];
+  const add = (level, name, detail) => res.push({ level, name, detail });
+
+  const [maj] = process.versions.node.split('.').map(Number);
+  add(maj >= 18 ? 'OK' : 'FAIL', 'node', `v${process.versions.node}${maj < 18 ? ' (need >= 18)' : ''}`);
+
+  const g = spawnSync('git', ['--version'], { encoding: 'utf8' });
+  add(g.status === 0 ? 'OK' : 'FAIL', 'git', g.status === 0 ? g.stdout.trim() : 'not on PATH (needed for scope checks and worktrees)');
+
+  const cv = runAgent('codex', ['--version']);
+  if (cv.missing) add('FAIL', 'codex', 'not found: npm install -g @openai/codex');
+  else {
+    let detail = cv.out.split('\n')[0];
+    if (!quick) {
+      const li = runAgent('codex', ['login', 'status']);
+      detail += ` | ${li.out.split('\n')[0] || 'login status unknown'}`;
+      if (!li.ok) { add('FAIL', 'codex', `${detail} -> run \`codex login\``); detail = null; }
+    }
+    if (detail) add('OK', 'codex', detail);
+  }
+
+  const av = runAgent('agy', ['--version']);
+  if (av.missing) add('WARN', 'agy', 'not found: see https://antigravity.google (Usta works with Codex alone, without cross-review diversity)');
+  else {
+    let detail = av.out.split('\n')[0];
+    if (!quick) {
+      const m = runAgent('agy', ['models'], 60_000);
+      const n = m.out.split('\n').filter((l) => /\t/.test(l)).length;
+      if (!m.ok || n === 0) { add('FAIL', 'agy', `${detail} | no models visible -> run \`agy\` once to sign in`); detail = null; }
+      else detail += ` | models visible: ${n}`;
+    }
+    if (detail) add('OK', 'agy', detail);
+  }
+
+  const len = path.resolve(cwd).length;
+  add(!IS_WIN || len <= 80 ? 'OK' : 'WARN', 'path', `${len} chars${IS_WIN && len > 80 ? ' -> worktrees/node_modules may exceed MAX_PATH; use a short root like C:\\dev\\<proj>' : ''}`);
+
+  const dir = path.join(home, '.usta');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { /* read-only home */ }
+  const reg = path.join(dir, 'models.md');
+  if (fs.existsSync(reg)) {
+    const age = Math.floor((Date.now() - fs.statSync(reg).mtimeMs) / 86_400_000);
+    add(age <= REGISTRY_MAX_DAYS ? 'OK' : 'WARN', 'models', `registry age ${age} day(s)${age > REGISTRY_MAX_DAYS ? ' -> refresh (references/model-registry.md)' : ''}`);
+  } else {
+    add('WARN', 'models', `no registry at ${reg} -> copy references/models.seed.md there, then refresh`);
+  }
+  return res;
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const json = process.argv.includes('--json');
+  const res = checks({ quick: process.argv.includes('--quick') });
+  if (json) console.log(JSON.stringify({ version: VERSION, platform: process.platform, checks: res }, null, 2));
+  else {
+    console.log(`usta ${VERSION} on ${process.platform}`);
+    for (const r of res) console.log(`${r.level.padEnd(4)} ${r.name.padEnd(7)} ${r.detail}`);
+  }
+  process.exit(res.some((r) => r.level === 'FAIL') ? 1 : 0);
+}

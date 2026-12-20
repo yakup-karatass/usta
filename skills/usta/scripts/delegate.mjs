@@ -22,18 +22,21 @@ const IS_WIN = process.platform === 'win32';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
 // Commands agy may run headless. agy cannot ask in -p mode and plain command(<prefix>) rules
-// match the exact command line only, so we grant one RE2 regex.
+// match the exact command line only, so we grant one RE2 regex. (?s) lets `.` cross newlines:
+// agents often run multi-line `node -e "..."`, and ONE denied command ends the whole agy turn.
 export const DEFAULT_ALLOW =
-  '^(node|npm|npm\\.cmd|npx|npx\\.cmd|pnpm|pnpm\\.cmd|yarn|yarn\\.cmd|bun|deno|tsc|python|python3|py|pytest|uv|pip|cargo|go|dotnet|java|gradle|gradlew|\\./gradlew|\\.\\\\gradlew\\.bat|flutter|dart|make|cmake|ctest|git (status|diff|log|show|blame))( .*)?$';
+  '(?s)^(node|npm|npm\\.cmd|npx|npx\\.cmd|pnpm|pnpm\\.cmd|yarn|yarn\\.cmd|bun|deno|tsc|python|python3|py|pytest|uv|pip|cargo|go|dotnet|java|gradle|gradlew|\\./gradlew|\\.\\\\gradlew\\.bat|flutter|dart|make|cmake|ctest|git (status|diff|log|show|blame))( .*)?$';
 
 export function parseArgs(argv) {
-  const o = { access: 'read', timeoutMin: 30, workDir: process.cwd(), allowCommands: DEFAULT_ALLOW, model: '', effort: '' };
+  const o = { access: 'read', timeoutMin: 30, workDir: process.cwd(), allowCommands: DEFAULT_ALLOW, model: '', effort: '', resume: '', message: '' };
   const takes = { '--agent': 'agent', '--run-dir': 'runDir', '--access': 'access', '--model': 'model', '--effort': 'effort',
-    '--timeout-min': 'timeoutMin', '--work-dir': 'workDir', '--allow-commands': 'allowCommands' };
+    '--timeout-min': 'timeoutMin', '--work-dir': 'workDir', '--allow-commands': 'allowCommands',
+    '--resume': 'resume', '--message': 'message', '--allow-urls': 'allowUrls' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--dry-run') o.dryRun = true;
     else if (a === '--json') o.json = true;
+    else if (a === '--no-sandbox') o.noSandbox = true;
     else if (a === '--version') o.version = true;
     else if (a === '-h' || a === '--help') o.help = true;
     else if (takes[a]) {
@@ -46,6 +49,7 @@ export function parseArgs(argv) {
   if (!o.runDir) throw new UsageError('--run-dir is required');
   if (!['read', 'write'].includes(o.access)) throw new UsageError('--access must be read or write');
   if (o.effort && !EFFORTS.includes(o.effort)) throw new UsageError(`--effort must be one of ${EFFORTS.join(', ')}`);
+  if (o.message && !o.resume) throw new UsageError('--message needs --resume <session id>');
   o.timeoutMin = Number(o.timeoutMin);
   if (!(o.timeoutMin > 0)) throw new UsageError('--timeout-min must be a positive number');
   return o;
@@ -94,25 +98,42 @@ function launcherFor(p) {
   return { cmd: p, pre: [] };
 }
 
+function resumePrompt(o, taskFile) {
+  return o.message || `Continue the task in '${taskFile}' from where you stopped. Finish it, then give the final report in the brief's format.`;
+}
+
 export function buildArgs(o, paths) {
   const { taskFile, report, runDir, workDir, settingsFile } = paths;
   let prompt = `Read the task brief at '${taskFile}' and complete it exactly as specified. Stay inside the allowed scope. Your final message must be the report in the format the brief defines.`;
+  if (IS_WIN) prompt += ' On Windows call npm.cmd / npx.cmd / pnpm.cmd: PowerShell blocks the .ps1 shims.';
   if (o.agent === 'codex') {
-    const args = ['exec', '--skip-git-repo-check', '--sandbox', o.access === 'write' ? 'workspace-write' : 'read-only'];
+    // approval_policy=never: exec cannot ask anyway; commands the sandbox blocks fail instead of hanging.
+    const sandbox = o.access === 'write' ? 'workspace-write' : 'read-only';
+    const args = o.resume
+      ? ['exec', 'resume', '--skip-git-repo-check', '-c', `sandbox_mode=${sandbox}`]
+      : ['exec', '--skip-git-repo-check', '--sandbox', sandbox];
+    args.push('-c', 'approval_policy=never');
     if (o.model) args.push('-m', o.model);
     if (o.effort) args.push('-c', `model_reasoning_effort=${o.effort}`);
-    args.push('-o', report, prompt);
+    args.push('-o', report);
+    if (o.resume) args.push(o.resume);
+    args.push(o.resume ? resumePrompt(o, taskFile) : prompt);
     return { args, settings: null };
   }
   const mode = o.access === 'write' ? 'accept-edits' : 'plan';
   if (mode === 'plan') prompt += ' Shell commands are refused in this mode: use only your file viewing and search tools, and answer in this one turn.';
   else if (o.allowCommands) {
     prompt += ` Only shell commands matching this regex are allowed; others are denied without asking: ${o.allowCommands}`;
-    if (IS_WIN) prompt += ' Your shell is PowerShell: call npm.cmd / npx.cmd / pnpm.cmd (script shims are blocked).';
   }
   const grants = [`read_file(${workDir})`, `read_file(${runDir})`];
   if (mode !== 'plan' && o.allowCommands) grants.push(`command(regex:${o.allowCommands})`);
-  const args = ['-p', prompt, '--mode', mode, '--output-format', 'json', '--settings', settingsFile];
+  // Web reading for research briefs: one read_url(<domain>) grant per domain (no wildcards).
+  for (const d of (o.allowUrls || '').split(',').map((x) => x.trim()).filter(Boolean)) grants.push(`read_url(${d})`);
+  const args = ['-p', o.resume ? `${resumePrompt(o, taskFile)} ${prompt.slice(prompt.indexOf('Stay inside'))}` : prompt,
+    '--mode', mode, '--output-format', 'json', '--settings', settingsFile];
+  // --sandbox: agy otherwise runs granted commands on the host; with it, writes outside the workspace fail (EPERM).
+  if (mode !== 'plan' && !o.noSandbox) args.push('--sandbox');
+  if (o.resume) args.push('--conversation', o.resume);
   if (o.model) args.push('--model', o.model);
   if (o.effort) args.push('--effort', o.effort);
   return { args, settings: { permissions: { allow: grants } } };
@@ -153,11 +174,20 @@ export function normaliseAgy(raw) {
   }
 }
 
+// Session/conversation id, so a stopped run can be continued with --resume instead of starting over.
+export function extractSessionId(agent, stdout, stderr) {
+  if (agent === 'codex') return (stderr.match(/session id:\s*([0-9a-f-]{36})/i) || [])[1] || null;
+  return (stdout.match(/"conversation_id"\s*:\s*"([^"]+)"/) || [])[1] || null;
+}
+
 export function detectQuota(agent, exitCode, stderr, stdout) {
   if (agent === 'agy' && exitCode === 3) return 'agy quota exhausted (exit 3). Check `agy usage`.';
-  const text = `${stderr}\n${stdout}`;
-  if (/usage limit|rate limit reached|quota (exceeded|exhausted)|insufficient_quota/i.test(text)) return `${agent} usage limit reached.`;
-  if (/not logged in|please (log|sign) ?in|unauthori[sz]ed|401/i.test(text) && exitCode !== 0) return `${agent} is not signed in. Run \`${agent === 'codex' ? 'codex login' : 'agy'}\` once interactively.`;
+  // A run that exited 0 finished its turn: never call it a quota failure. Codex echoes the whole prompt
+  // (and any brief that mentions "usage limit") to stderr, so only the tail is evidence.
+  if (exitCode === 0) return null;
+  const tail = `${stderr}\n${stdout}`.trim().split(/\r?\n/).slice(-15).join('\n');
+  if (/usage limit|rate limit reached|quota (exceeded|exhausted)|insufficient_quota|exceeded your (current )?quota/i.test(tail)) return `${agent} usage limit reached.`;
+  if (/not logged in|please (log|sign) ?in|unauthori[sz]ed|\b401\b|login required/i.test(tail)) return `${agent} is not signed in. Run \`${agent === 'codex' ? 'codex login' : 'agy'}\` once interactively.`;
   return null;
 }
 
@@ -171,7 +201,7 @@ const write = (p, s) => fs.writeFileSync(p, s, 'utf8');
 
 export async function run(o) {
   const workDir = path.resolve(o.workDir);
-  const runDir = path.resolve(workDir, o.runDir);
+  const runDir = path.resolve(o.runDir); // relative to the caller's cwd, not the work dir
   const taskFile = path.join(runDir, 'task.md');
   if (!fs.existsSync(taskFile)) throw new UsageError(`brief not found: ${taskFile}`);
   const p = { taskFile, runDir, workDir, report: path.join(runDir, 'report.md'), settingsFile: path.join(runDir, 'agy-settings.json'),
@@ -220,6 +250,7 @@ export async function run(o) {
     write(p.report, `STATUS: BLOCKED\nNo final report produced. See stdout.log / stderr.log.`);
   }
   const quota = detectQuota(o.agent, exitCode, stderr, stdout);
+  const sessionId = extractSessionId(o.agent, stdout, stderr);
 
   let changed = [];
   let gitChecked = false;
@@ -241,7 +272,7 @@ export async function run(o) {
   let code = timedOut ? 124 : quota ? 3 : exitCode !== 0 ? exitCode : status === 'BLOCKED' || status === 'UNKNOWN' ? 2 : 0;
 
   const meta = { version: VERSION, agent: o.agent, model: o.model || null, effort: o.effort || null, access: o.access, exit: exitCode,
-    code, status, timedOut, quota, minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
+    code, status, timedOut, quota, sessionId, resumed: o.resume || null, minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
   write(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
 
   // One log line per run, in the project the agent worked on.
@@ -260,6 +291,7 @@ export function summarise(r) {
     r.statusLine];
   if (r.quota) lines.push(`QUOTA/AUTH: ${r.quota} Stop using this agent for the session; tell the user.`);
   if (!r.gitChecked) lines.push('WARNING: no git snapshot, scope was NOT checked. Review changed files by hand.');
+  if (r.sessionId && r.code !== 0) lines.push(`resume: add --resume ${r.sessionId} [--message "<what to do next>"] to continue this session`);
   lines.push(`changed entries: ${r.changed}`);
   for (const c of r.changedList.slice(0, 10)) lines.push(`  ${c}`);
   if (r.changed > 10) lines.push('  ... see diff-stat.txt');
@@ -269,7 +301,8 @@ export function summarise(r) {
 }
 
 const HELP = `usage: node delegate.mjs --agent codex|agy --run-dir <dir> [--access read|write] [--model <slug>]
-       [--effort ${EFFORTS.join('|')}] [--timeout-min 30] [--work-dir <dir>] [--allow-commands <regex>] [--dry-run] [--json]`;
+       [--effort ${EFFORTS.join('|')}] [--timeout-min 30] [--work-dir <dir>] [--allow-commands <regex>]
+       [--resume <session id> [--message <text>]] [--allow-urls github.com,raw.githubusercontent.com] [--no-sandbox] [--dry-run] [--json]`;
 
 async function main() {
   let o;
