@@ -5,7 +5,7 @@ license: MIT
 compatibility: Claude Code on Windows, macOS or Linux. Needs Node >= 18, git, and at least one of Codex CLI (signed in) or Antigravity CLI agy (signed in).
 metadata:
   version: 2.1.0
-  repository: https://github.com/OWNER/usta
+  repository: https://github.com/yakup-karatass/usta
 ---
 
 # Usta: Claude orchestrates, Codex and agy build

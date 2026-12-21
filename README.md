@@ -32,14 +32,14 @@ Requirements: Claude Code, Node ≥ 18, git, and at least one of:
 
 **As a Claude Code plugin (recommended, easy updates):**
 ```
-/plugin marketplace add OWNER/usta
+/plugin marketplace add yakup-karatass/usta
 /plugin install usta@usta
 ```
 Update later with `/plugin marketplace update usta`.
 
 **With the skills CLI:**
 ```
-npx skills add OWNER/usta
+npx skills add yakup-karatass/usta
 ```
 
 **By hand:** copy `skills/usta` to `~/.claude/skills/usta` (or `<project>/.claude/skills/usta`). To update, `git pull` and copy again.
