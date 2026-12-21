@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 export const local = file => fileURLToPath(new URL(file, import.meta.url));
 
 export function sandbox(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usta-tests-'));
+  // realpath: on macOS the temp dir is a symlink (/var -> /private/var) and scripts print resolved paths.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'usta-tests-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   // Keep the caller's Git index, config, hooks and agent overrides out of these runs.
   const env = { ...process.env };

@@ -19,7 +19,7 @@ const reportScript = fileURLToPath(new URL('../skills/usta/scripts/report.mjs', 
 const EN_DASH = '\u2013';
 
 function makeProject(t, name = 'demo-app') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'usta-report-test-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'usta-report-test-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const projectDir = path.join(root, name);
   const runsDir = path.join(projectDir, '.usta', 'runs');
