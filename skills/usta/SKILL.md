@@ -4,7 +4,7 @@ description: Use when a coding task is big enough to split into parallel work pa
 license: MIT
 compatibility: Claude Code on Windows, macOS or Linux. Needs Node >= 18, git, and at least one of Codex CLI (signed in) or Antigravity CLI agy (signed in).
 metadata:
-  version: 2.1.0
+  version: 2.2.0
   repository: https://github.com/yakup-karatass/usta
 ---
 
@@ -120,9 +120,14 @@ Write `.usta/plan.json` and let the script schedule it:
 
 Before writing a brief for unfamiliar territory (a file format, a framework, a platform API), check whether a skill already covers it: `references/skill-radar.md` lists vetted skills by need, how to vet a new one, and how to hand a skill to Codex/agy (`.agents/skills/`). Recommend installing a skill to the user only after vetting it; never install one silently.
 
+## 9. Improving Usta itself
+
+When a run fails or a user reports a problem, ask whether Usta caused it. A real Usta update is caused by the skill, reproducible, general and not already covered; then follow `references/self-improve.md`: edit a maintainer clone with a test and a CHANGELOG line, or record the lesson in `~/.usta/lessons.md` and offer to send it upstream. Never patch the installed copy silently, and never push or open an issue or pull request without the user's yes.
+
 ## References
 - `references/cli-cheatsheet.md` – exact flags, permission rules, OS notes, failures seen in the field.
 - `references/playbooks.md` – splits for web apps, robotics/simulation, mobile, games, research, docs, testing, the review loop.
 - `references/model-registry.md` – how to keep `~/.usta/models.md` current; `references/models.seed.md` – starting registry.
 - `references/skill-radar.md` – skills worth knowing, vetting checklist, handing skills to agents.
+- `references/self-improve.md` – when a problem is an Usta update, and how to ship it.
 - `assets/task-template.md` – brief template. `assets/contract-template.md` – contract skeleton. `assets/roles/` – role presets.

@@ -87,6 +87,12 @@ export function checks({ quick = false, cwd = process.cwd(), home = os.homedir()
   } else {
     add('WARN', 'models', `no registry at ${reg} -> copy references/models.seed.md there, then refresh`);
   }
+  // Lessons recorded on this machine but not shipped yet (references/self-improve.md).
+  const lessons = path.join(dir, 'lessons.md');
+  if (fs.existsSync(lessons)) {
+    const n = fs.readFileSync(lessons, 'utf8').split(/\r?\n/).filter(l => /^## /.test(l)).length;
+    if (n > 0) add('OK', 'lessons', `${n} local lesson(s) in ${lessons} -> read before delegating`);
+  }
   return res;
 }
 

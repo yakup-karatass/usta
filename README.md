@@ -110,6 +110,12 @@ npm test          # node --test, no dependencies
 ```
 Fixture agents in `tests/fixtures` stand in for Codex and agy, so the suite runs without either CLI. See `CHANGELOG.md`.
 
+## It learns
+
+When a run fails because of Usta itself (a changed CLI flag, a misleading rule, a missing step), Claude records the lesson and, with your consent, turns it into a tested fix or an issue here. Only problems that are caused by the skill, reproducible, general and not already covered qualify; see `skills/usta/references/self-improve.md`. Maintainers: put the path of your clone in `~/.usta/dev` and fixes land there on a branch.
+
+Issues and pull requests are welcome.
+
 ## License
 
 MIT

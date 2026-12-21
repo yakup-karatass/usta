@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+
+- Self-improvement loop: `references/self-improve.md` decides when a reported problem is an Usta update (caused by the skill, reproducible, general, not covered) and how to ship it: a tested change in a maintainer clone, or a lesson in `~/.usta/lessons.md` plus an upstream issue or pull request with the user's consent.
+- Preflight reads `~/.usta/lessons.md`.
+
 ## 2.1.0 – 2026-12-21
 - `fanout.mjs`: dependency-graph runner with parallel worktrees, parallelism cap, writer-conflict and cycle checks, quota stop per agent.
 - `report.mjs`: run table as Markdown, JSON or HTML.

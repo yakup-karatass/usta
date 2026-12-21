@@ -60,7 +60,7 @@ function project(t) {
     return byName(output.checks);
   }
 
-  return { env, missing, short, age, inspect, cli };
+  return { env, home, missing, short, age, inspect, cli };
 }
 
 test('preflight checks versions, Codex login and visible agy models', t => {
@@ -142,4 +142,16 @@ test('parseAgyUsage keeps Gemini rows only and reads percentages', async () => {
   assert.deepEqual(rows.map((r) => [r.window, r.remaining]), [['weekly', 83], ['five hour', 9]]);
   assert.equal(rows[1].resets, '2026-12-21T02:23:10Z');
   assert.deepEqual(parseAgyUsage('garbage'), []);
+});
+
+test('preflight lists local lessons only when ~/.usta/lessons.md has entries', t => {
+  const p = project(t);
+  const lessons = () => byName(p.inspect({ quick: true })).lessons;
+  assert.equal(lessons(), undefined);
+  const file = path.join(p.home, '.usta', 'lessons.md');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '# Usta lessons\n');
+  assert.equal(lessons(), undefined);
+  fs.writeFileSync(file, '# Usta lessons\n\n## 2026-12-21 agy flag renamed\nevidence\r\n## 2026-12-22 second\n');
+  assert.deepEqual(lessons(), { name: 'lessons', level: 'OK', detail: `2 local lesson(s) in ${file} -> read before delegating` });
 });
