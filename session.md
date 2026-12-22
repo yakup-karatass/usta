@@ -46,4 +46,4 @@ Hepsinin ilk sürümü 2.4.x içinde. Kalanlar öneridir, henüz başlanmadı.
 - 14:47 — Görev başına --size small|medium|large ile örnekleri ayırdık. Sonucu sonradan değiştirilen yeni meta.json kayıtları sıralamadan çıkıyor. 51/51 görev ve öğrenme testi geçti. Bu yerel dosya bütünlüğü kontrolüdür, dışarıdan alınan dosyalara güven anlamına gelmez.
 - 14:49 — 2.4.1 adayı eski worktree ve farklı staged içeriklerini reddediyor. 130 testten 129 geçti, 1 platform atlaması (Mac 18/22/24 ve Linux 22). node evals/dispatch.mjs 20/20 sentetik görev seçimi geçti. Bu başarı oranı gerçek model performansı değildir. CI matrisine Intel Mac 22 eklendi, ARM Mac kontrolleri duruyor.
 - 14:49 — 2.4.1, `5515fb1` olarak `main` dalına gönderildi. Codex kullanım sınırına ulaştı ve oturum burada durdu.
-- 15:05 — Claude devraldı. GitHub ile yerel kopya aynı, Mac Node 24 üzerinde 129 test geçti, 1 atlandı. Yalnızca bu devir notu eklendi, kod değişmedi.
+- 14:58 — Claude devraldı. GitHub ile yerel kopya aynı, Mac Node 24 üzerinde 129 test geçti, 1 atlandı. Yalnızca bu devir notu eklendi, kod değişmedi.
