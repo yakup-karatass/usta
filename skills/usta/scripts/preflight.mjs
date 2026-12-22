@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveAgent, VERSION } from './delegate.mjs';
+import { launchArgs, resolveAgent, VERSION } from './delegate.mjs';
 
 const REGISTRY_MAX_DAYS = 7;
 const QUOTA_WARN_PCT = 15;
@@ -21,11 +21,11 @@ export function parseAgyUsage(out) {
     .map((c) => ({ window: c[1].replace(/ Limit Remaining$/i, '').toLowerCase(), remaining: Number(c[2].slice(0, -1)), resets: c[3] || null }));
 }
 
-function runAgent(agent, args, timeout = 20_000) {
+function runAgent(launchers, agent, args, timeout = 20_000) {
   try {
-    const l = resolveAgent(agent);
-    const r = spawnSync(l.cmd, [...l.pre, ...args], { encoding: 'utf8', timeout, windowsHide: true });
-    return { ok: r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}`.trim(), status: r.status, missing: r.error?.code === 'ENOENT' };
+    const l = launchers[agent] ??= resolveAgent(agent);
+    const r = spawnSync(l.cmd, launchArgs(l, args), { windowsVerbatimArguments: !!l.viaCmd, encoding: 'utf8', timeout, windowsHide: true });
+    return { ok: r.status === 0, out: r.error?.message || `${r.stdout || ''}${r.stderr || ''}`.trim(), status: r.status, missing: r.error?.code === 'ENOENT' };
   } catch (e) {
     return { ok: false, out: e.message, missing: true };
   }
@@ -33,39 +33,42 @@ function runAgent(agent, args, timeout = 20_000) {
 
 export function checks({ quick = false, cwd = process.cwd(), home = os.homedir(), platform = process.platform } = {}) {
   const res = [];
+  const launchers = {};
   const add = (level, name, detail) => res.push({ level, name, detail });
 
   const [maj] = process.versions.node.split('.').map(Number);
   add(maj >= 18 ? 'OK' : 'FAIL', 'node', `v${process.versions.node}${maj < 18 ? ' (need >= 18)' : ''}`);
 
-  const g = spawnSync('git', ['--version'], { encoding: 'utf8' });
+  const g = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
   add(g.status === 0 ? 'OK' : 'FAIL', 'git', g.status === 0 ? g.stdout.trim() : 'not on PATH (needed for scope checks and worktrees)');
 
-  const cv = runAgent('codex', ['--version']);
+  const cv = runAgent(launchers, 'codex', ['--version']);
   if (cv.missing) add('FAIL', 'codex', 'not found: npm install -g @openai/codex');
+  else if (!cv.ok || !cv.out) add('FAIL', 'codex', cv.out.split(/\r?\n/)[0] || '--version returned no output');
   else {
-    let detail = cv.out.split('\n')[0];
+    let detail = cv.out.split(/\r?\n/)[0];
     if (!quick) {
-      const li = runAgent('codex', ['login', 'status']);
+      const li = runAgent(launchers, 'codex', ['login', 'status']);
       detail += ` | ${li.out.split('\n')[0] || 'login status unknown'}`;
       if (!li.ok) { add('FAIL', 'codex', `${detail} -> run \`codex login\``); detail = null; }
     }
     if (detail) add('OK', 'codex', detail);
   }
 
-  const av = runAgent('agy', ['--version']);
+  const av = runAgent(launchers, 'agy', ['--version']);
   if (av.missing) add('WARN', 'agy', 'not found: see https://antigravity.google (Usta works with Codex alone, without cross-review diversity)');
+  else if (!av.ok || !av.out) add('FAIL', 'agy', av.out.split(/\r?\n/)[0] || '--version returned no output');
   else {
-    let detail = av.out.split('\n')[0];
+    let detail = av.out.split(/\r?\n/)[0];
     if (!quick) {
-      const m = runAgent('agy', ['models'], 60_000);
+      const m = runAgent(launchers, 'agy', ['models'], 60_000);
       const n = m.out.split('\n').filter((l) => /\t/.test(l)).length;
       if (!m.ok || n === 0) { add('FAIL', 'agy', `${detail} | no models visible -> run \`agy\` once to sign in`); detail = null; }
       else detail += ` | models visible: ${n}`;
     }
     if (detail) add('OK', 'agy', detail);
     if (!quick && detail) {
-      const q = parseAgyUsage(runAgent('agy', ['usage'], 30_000).out);
+      const q = parseAgyUsage(runAgent(launchers, 'agy', ['usage'], 30_000).out);
       if (q.length) {
         const low = q.filter((r) => r.remaining < QUOTA_WARN_PCT);
         const text = q.map((r) => `${r.window} ${r.remaining}%${r.resets ? ` (resets ${r.resets})` : ''}`).join(', ');

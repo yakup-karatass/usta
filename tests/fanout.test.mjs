@@ -191,3 +191,57 @@ test('fanout quota stops only that agent and --max-parallel overrides the plan',
   assert.equal(other.code, 0);
   assert.ok(p.timing('a').start >= p.timing('b').end);
 });
+
+test('fanout requires a successful exit even when the report says DONE', t => {
+  const p = project(t);
+  p.brief('a', { exit: 17 });
+  p.brief('b');
+  const [failed, skipped] = p.execute({ tasks: [a, { ...b, dependsOn: ['a'] }] }, 2);
+  assert.equal(failed.code, 17);
+  assert.equal(skipped.status, 'SKIPPED');
+  assert.equal(p.started('b'), false);
+});
+
+test('fanout detects two paths to one writer directory', t => {
+  const p = project(t);
+  const alias = path.join(p.dir, 'alias');
+  fs.symlinkSync(p.work, alias, 'junction');
+  assert.throws(() => validatePlan({ defaults: writers, tasks: [a, { ...b, workDir: alias }] }, p.work), /same tree/);
+});
+
+test('fanout refuses ambiguous run directories and malformed defaults before launching', () => {
+  for (const id of ['.', '..', 'a.', 'CON', 'aux.txt', 1]) {
+    assert.throws(() => validatePlan({ tasks: [{ ...a, id }] }), PlanError);
+  }
+  for (const defaults of [{ access: 'typo' }, { noSandbox: 'false' }, { worktree: 1 }, { timeoutMin: 0 }, { foo: 1 }]) {
+    assert.throws(() => validatePlan({ defaults, tasks: [a] }), PlanError);
+  }
+});
+
+test('fanout never reuses a plain directory as a worktree', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a');
+  fs.mkdirSync(path.join(p.dir, 'wt', 'a'), { recursive: true });
+  const [result] = p.execute({ tasks: [{ ...a, worktree: true }] }, 2);
+  assert.equal(result.status, 'FAILED');
+  assert.equal(p.started('a'), false);
+});
+
+test('fanout reuses the correct project worktree and respects an empty command grant', t => {
+  const p = project(t);
+  const git = p.init();
+  const tree = path.join(p.dir, 'wt', 'b');
+  git('worktree', 'add', '-q', '-b', 'usta/b', tree);
+  p.brief('b');
+  const [result] = p.execute({ tasks: [{ ...b, worktree: true, access: 'write', allowCommands: '' }] }, 0);
+  assert.equal(result.workDir, tree);
+  const { permissions } = json(path.join(p.dir, 'runs', 'b', 'agy-settings.json'));
+  assert.ok(!permissions.allow.some(value => value.startsWith('command(')));
+});
+
+test('fanout keeps plan order within waves with shared and repeated dependencies', () => {
+  const tasks = [a, b, { ...a, id: 'c', dependsOn: ['b', 'b'] }, { ...a, id: 'd', dependsOn: ['a'] },
+    { ...a, id: 'e', dependsOn: ['c', 'd'] }];
+  assert.deepEqual(validatePlan({ tasks }).waves.map(w => w.map(t => t.id)), [['a', 'b'], ['c', 'd'], ['e']]);
+});

@@ -24,6 +24,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from './delegate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DELEGATE = path.join(HERE, 'delegate.mjs');
@@ -56,30 +57,45 @@ function dependsOn(task, id, byId) {
 
 export function validatePlan(raw, project = process.cwd()) {
   if (!raw || !Array.isArray(raw.tasks) || raw.tasks.length === 0) throw new PlanError('plan needs a non-empty "tasks" array');
-  const defaults = raw.defaults || {};
+  const defaults = raw.defaults ?? {};
+  if (typeof defaults !== 'object' || Array.isArray(defaults)) throw new PlanError('invalid defaults');
+  for (const key of Object.keys(defaults)) if (!TASK_KEYS.has(key)) throw new PlanError(`unknown default "${key}"`);
   const ids = new Set();
   const tasks = raw.tasks.map((t, i) => {
+    if (!t || typeof t !== 'object' || Array.isArray(t)) throw new PlanError(`invalid task #${i + 1}`);
     const task = { access: 'read', dependsOn: [], ...defaults, ...t };
-    if (!task.id || !/^[A-Za-z0-9._-]+$/.test(task.id)) throw new PlanError(`task #${i + 1}: "id" must match [A-Za-z0-9._-]+`);
-    if (ids.has(task.id)) throw new PlanError(`duplicate task id: ${task.id}`);
-    ids.add(task.id);
+    if (typeof task.id !== 'string' || !/^[A-Za-z0-9._-]+$/.test(task.id)) throw new PlanError(`task #${i + 1}: "id" must match [A-Za-z0-9._-]+`);
+    if (/\.$|^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(task.id)) throw new PlanError(`invalid task directory: ${task.id}`);
+    const key = process.platform === 'linux' ? task.id : task.id.toLowerCase();
+    if (ids.has(key)) throw new PlanError(`duplicate task id: ${task.id}`);
+    ids.add(key);
     if (!['codex', 'agy'].includes(task.agent)) throw new PlanError(`${task.id}: "agent" must be codex or agy`);
     for (const k of Object.keys(t)) if (!TASK_KEYS.has(k)) throw new PlanError(`${task.id}: unknown key "${k}"`);
     if (task.worktree && task.workDir) throw new PlanError(`${task.id}: use either "worktree" or "workDir", not both`);
     if (!Array.isArray(task.dependsOn)) throw new PlanError(`${task.id}: "dependsOn" must be an array`);
+    for (const flag of ['worktree', 'noSandbox']) {
+      if (flag in task && typeof task[flag] !== 'boolean') throw new PlanError(`${task.id}: invalid ${flag}`);
+    }
+    for (const field of ['workDir', 'access', 'model', 'effort', 'allowCommands', 'allowUrls', 'resume', 'message']) {
+      if (field in task && (typeof task[field] !== 'string' || task[field].includes('\0'))) throw new PlanError(`${task.id}: invalid ${field}`);
+    }
+    try { parseArgs(delegateArgs(project, task, task.workDir || project).slice(1)); }
+    catch (e) { throw new PlanError(`${task.id}: ${e.message}`); }
     return task;
   });
-  for (const t of tasks) for (const d of t.dependsOn) if (!ids.has(d)) throw new PlanError(`${t.id}: unknown dependency "${d}"`);
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  for (const t of tasks) for (const d of t.dependsOn) if (!byId.has(d)) throw new PlanError(`${t.id}: unknown dependency "${d}"`);
   const waves = toWaves(tasks);
   const maxParallel = parallelLimit(raw.maxParallel ?? 3, '"maxParallel"');
   // Greedy scheduling can overlap waves. Writers to a tree must form a
   // dependency chain, possibly through intervening read-only tasks.
-  const byId = new Map(tasks.map(t => [t.id, t]));
   const lastWriter = new Map();
   for (const t of waves.flat()) {
     if (t.access !== 'write') continue;
     const dir = path.resolve(project, t.worktree ? path.join('.usta', 'wt', t.id) : t.workDir || '.');
-    const tree = process.platform === 'win32' ? dir.toLowerCase() : dir;
+    // Resolve aliases (including junctions and case-insensitive volumes) by physical identity.
+    const stat = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
+    const tree = stat?.ino ? `${stat.dev}:${stat.ino}` : process.platform === 'linux' ? dir : dir.toLowerCase();
     const previous = lastWriter.get(tree);
     if (previous && !dependsOn(t, previous, byId)) throw new PlanError(`${t.id} and ${previous} write to the same tree in parallel; give each "worktree": true`);
     lastWriter.set(tree, t.id);
@@ -89,23 +105,50 @@ export function validatePlan(raw, project = process.cwd()) {
 
 // Kahn's algorithm; throws on cycles. Waves are for display and the same-tree check; scheduling is greedy.
 export function toWaves(tasks) {
-  const left = new Map(tasks.map((t) => [t.id, new Set(t.dependsOn)]));
-  const byId = new Map(tasks.map((t) => [t.id, t]));
-  const waves = [];
-  while (left.size) {
-    const ready = [...left].filter(([, deps]) => deps.size === 0).map(([id]) => id);
-    if (!ready.length) throw new PlanError(`dependency cycle among: ${[...left.keys()].join(', ')}`);
-    waves.push(ready.map((id) => byId.get(id)));
-    for (const id of ready) left.delete(id);
-    for (const deps of left.values()) for (const id of ready) deps.delete(id);
+  const left = new Map();
+  const children = new Map();
+  const order = new Map(tasks.map((t, i) => [t.id, i]));
+  for (const task of tasks) {
+    const deps = new Set(task.dependsOn);
+    left.set(task.id, deps.size);
+    for (const dep of deps) {
+      if (!children.has(dep)) children.set(dep, []);
+      children.get(dep).push(task);
+    }
   }
+  const waves = [];
+  let ready = tasks.filter(t => left.get(t.id) === 0);
+  while (ready.length) {
+    waves.push(ready);
+    const next = [];
+    for (const task of ready) {
+      left.delete(task.id);
+      for (const child of children.get(task.id) || []) {
+        const n = left.get(child.id) - 1;
+        left.set(child.id, n);
+        if (!n) next.push(child);
+      }
+    }
+    ready = next.sort((a, b) => order.get(a.id) - order.get(b.id));
+  }
+  if (left.size) throw new PlanError(`dependency cycle among: ${[...left.keys()].join(', ')}`);
   return waves;
 }
 
 function ensureWorktree(project, id) {
   const rel = path.join('.usta', 'wt', id);
   const abs = path.join(project, rel);
-  if (fs.existsSync(abs)) return abs;
+  if (fs.existsSync(abs)) {
+    const probe = (cwd, ...args) => spawnSync('git', ['rev-parse', ...args], { cwd, encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    const current = probe(abs, '--path-format=absolute', '--git-common-dir', '--show-toplevel', '--abbrev-ref', 'HEAD');
+    const base = probe(project, '--path-format=absolute', '--git-common-dir');
+    const [common, root, branch] = (current.stdout || '').trim().split(/\r?\n/);
+    if (current.status !== 0 || base.status !== 0 || branch !== `usta/${id}` ||
+        fs.realpathSync(common) !== fs.realpathSync(base.stdout.trim()) || fs.realpathSync(root) !== fs.realpathSync(abs)) {
+      throw new Error(`expected project worktree on usta/${id} at ${abs}`);
+    }
+    return abs;
+  }
   const r = spawnSync('git', ['worktree', 'add', rel, '-b', `usta/${id}`], { cwd: project, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`git worktree add failed for ${id}: ${(r.stderr || '').trim()}`);
   return abs;
@@ -116,7 +159,7 @@ function delegateArgs(project, t, workDir) {
     '--access', t.access, '--json'];
   const opt = { model: '--model', effort: '--effort', timeoutMin: '--timeout-min', allowCommands: '--allow-commands',
     allowUrls: '--allow-urls', resume: '--resume', message: '--message' };
-  for (const [k, flag] of Object.entries(opt)) if (t[k] !== undefined && t[k] !== '') a.push(flag, String(t[k]));
+  for (const [k, flag] of Object.entries(opt)) if (t[k] !== undefined && (t[k] !== '' || k === 'allowCommands')) a.push(flag, String(t[k]));
   if (t.noSandbox) a.push('--no-sandbox');
   return a;
 }
@@ -129,6 +172,9 @@ function runOne(project, t, onLine) {
     const child = spawn(process.execPath, delegateArgs(project, t, workDir), { cwd: project, windowsHide: true });
     let out = '';
     let err = '';
+    child.once('error', e => { err = e.message; });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
     child.on('close', (code) => {
@@ -147,7 +193,7 @@ export async function runPlan(plan, { project, maxParallel, onLine = console.err
   const pending = new Map(plan.tasks.map((t) => [t.id, t]));
   const running = new Map();
   const stoppedAgents = new Set();
-  const ok = (id) => ['DONE', 'PARTIAL'].includes(results.get(id)?.status);
+  const ok = (id) => results.get(id)?.code === 0 && ['DONE', 'PARTIAL'].includes(results.get(id)?.status);
 
   while (pending.size || running.size) {
     for (const [id, t] of pending) {
@@ -168,7 +214,7 @@ export async function runPlan(plan, { project, maxParallel, onLine = console.err
     }
   }
   const list = plan.tasks.map((t) => results.get(t.id));
-  const code = list.some((r) => r.code === 3) ? 3 : list.every((r) => ['DONE', 'PARTIAL'].includes(r.status)) ? 0 : 2;
+  const code = list.some((r) => r.code === 3) ? 3 : list.every(r => ok(r.id)) ? 0 : 2;
   return { code, results: list };
 }
 
@@ -206,7 +252,7 @@ async function main() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   fs.writeFileSync(path.join(project, '.usta', `fanout-${stamp}.json`), JSON.stringify(res, null, 2));
   console.log(argv.includes('--json') ? JSON.stringify(res, null, 2) : formatTable(res.results));
-  process.exit(res.code);
+  process.exitCode = res.code;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

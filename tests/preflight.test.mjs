@@ -155,3 +155,35 @@ test('preflight lists local lessons only when ~/.usta/lessons.md has entries', t
   fs.writeFileSync(file, '# Usta lessons\n\n## 2026-12-21 agy flag renamed\nevidence\r\n## 2026-12-22 second\n');
   assert.deepEqual(lessons(), { name: 'lessons', level: 'OK', detail: `2 local lesson(s) in ${file} -> read before delegating` });
 });
+
+test('preflight fails broken version probes even in quick mode', t => {
+  const p = project(t);
+  const broken = path.join(p.home, 'broken cli.mjs');
+  fs.writeFileSync(broken, "console.error('unavailable'); process.exitCode = 1;");
+  p.env.USTA_CODEX_BIN = p.env.USTA_AGY_BIN = broken;
+  const rows = byName(p.inspect({ quick: true }));
+  for (const name of ['codex', 'agy']) assert.equal(rows[name].level, 'FAIL');
+});
+
+test('POSIX lookup skips non-executable files and resolves relative PATH before changing cwd', { skip: process.platform === 'win32' }, t => {
+  const p = project(t);
+  delete p.env.USTA_CODEX_BIN;
+  delete p.env.USTA_AGY_BIN;
+  const first = path.join(p.home, 'first');
+  const second = path.join(p.home, 'second dir');
+  for (const dir of [first, second]) {
+    fs.mkdirSync(dir);
+    for (const agent of ['codex', 'agy']) fs.writeFileSync(path.join(dir, agent), '#!/bin/sh\necho ready\n', { mode: dir === first ? 0o600 : 0o700 });
+  }
+  p.env.PATH = ['home/first', 'home/second dir', p.env.PATH].join(path.delimiter);
+  const rows = p.cli(0, '--quick');
+  for (const name of ['codex', 'agy']) assert.equal(rows[name].detail, 'ready');
+});
+
+test('Windows CLI shims with spaces use the same launch path for version and login', { skip: process.platform !== 'win32' }, t => {
+  const p = project(t);
+  const shim = path.join(p.home, 'test codex.cmd');
+  fs.writeFileSync(shim, '@echo off\r\nif "%~1"=="--version" echo codex test\r\nif "%~1"=="login" echo Logged in\r\n');
+  p.env.USTA_CODEX_BIN = shim;
+  assert.equal(byName(p.inspect()).codex.detail, 'codex test | Logged in');
+});

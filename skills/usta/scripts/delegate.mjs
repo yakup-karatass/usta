@@ -84,37 +84,54 @@ export function parseArgs(argv) {
 
 export class UsageError extends Error {}
 
+function executable(file) {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    if (!IS_WIN) fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch { return false; }
+}
+
 function which(name) {
-  const exts = IS_WIN ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').map((e) => e.toLowerCase()) : [''];
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+  const exts = IS_WIN ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(e => /^\.(exe|cmd|bat|com)$/i.test(e)) : [''];
+  for (const entry of (process.env.PATH || '').split(path.delimiter)) {
+    const dir = IS_WIN ? entry.replace(/^"(.*)"$/, '$1') : entry;
     if (!dir) continue;
-    for (const ext of IS_WIN ? ['', ...exts] : exts) {
-      const p = path.join(dir, name + ext);
-      try { if (fs.statSync(p).isFile() && (IS_WIN ? ext !== '' : true)) return p; } catch { /* next */ }
+    for (const ext of exts) {
+      const file = path.resolve(dir, name + ext);
+      if (executable(file)) return file;
     }
   }
   return null;
 }
 
-// Resolve how to launch an agent: returns { cmd, pre } where pre are args before the agent's own args.
 export function resolveAgent(agent) {
   const override = process.env[agent === 'codex' ? 'USTA_CODEX_BIN' : 'USTA_AGY_BIN'];
-  if (override) return launcherFor(override);
+  if (override) return launcherFor(/[\\/]/.test(override) ? path.resolve(override) : override);
+  const file = which(agent);
   if (agent === 'codex') {
-    // On Windows the npm shim is a .cmd; launching node + codex.js avoids cmd.exe quoting problems.
-    if (IS_WIN) {
-      const npm = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'npm.cmd root -g'], { encoding: 'utf8', windowsHide: true });
-      const js = path.join((npm.stdout || '').trim(), '@openai', 'codex', 'bin', 'codex.js');
-      if (npm.status === 0 && fs.existsSync(js)) return { cmd: process.execPath, pre: [js] };
+    // Prefer the selected installation. Run npm's JS entry directly when available.
+    if (file && IS_WIN && /\.cmd$/i.test(file)) {
+      const js = path.join(path.dirname(file), 'node_modules', '@openai', 'codex', 'bin', 'codex.js');
+      if (executable(js)) return launcherFor(js);
     }
-    const p = which('codex');
-    if (p) return launcherFor(p);
+    if (file) return launcherFor(file);
+    if (IS_WIN) {
+      const npm = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'npm.cmd root -g'],
+        { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+      const root = npm.stdout?.trim();
+      if (npm.status === 0 && root && path.isAbsolute(root)) {
+        const js = path.join(root, '@openai', 'codex', 'bin', 'codex.js');
+        if (executable(js)) return launcherFor(js);
+      }
+    }
     throw new Error('codex not found on PATH (npm install -g @openai/codex)');
   }
-  const candidates = [which('agy'),
+  if (file) return launcherFor(file);
+  const candidates = [
     IS_WIN && process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'),
-    path.join(os.homedir(), '.local', 'bin', 'agy')].filter(Boolean);
-  for (const c of candidates) if (fs.existsSync(c)) return launcherFor(c);
+    path.join(os.homedir(), '.local', 'bin', IS_WIN ? 'agy.exe' : 'agy')];
+  for (const c of candidates) if (c && executable(c)) return launcherFor(c);
   throw new Error('agy not found (PATH, %LOCALAPPDATA%\\agy\\bin, ~/.local/bin)');
 }
 
@@ -171,6 +188,12 @@ function cmdQuote(s) {
   if (s === '') return '""';
   if (!/[\s"&|<>^%()!]/.test(s)) return s;
   return '"' + s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1').replace(/%/g, '"%"') + '"';
+}
+
+export function launchArgs(launcher, args) {
+  if (!launcher.viaCmd) return [...launcher.pre, ...args];
+  const line = [launcher.pre[3], ...args].map(cmdQuote).join(' ');
+  return ['/d', '/s', '/c', `"${line}"`];
 }
 
 function git(cwd, args, deadline, input) {
@@ -303,7 +326,7 @@ export async function run(o) {
 
   const launcher = resolveAgent(o.agent);
   const { args, settings } = buildArgs(o, p);
-  const fullArgs = [...launcher.pre, ...args];
+  const fullArgs = launchArgs(launcher, args);
   if (o.dryRun) return { dryRun: true, cmd: launcher.cmd, args: fullArgs, settings };
   if (settings) write(p.settingsFile, JSON.stringify(settings, null, 2));
 
@@ -315,17 +338,19 @@ export async function run(o) {
   }
   const before = top ? gitSnapshot(top) : null;
   if (before !== null) write(path.join(runDir, 'git-before.txt'), before.text);
-  try { fs.rmSync(p.report, { force: true }); } catch { /* ignore */ }
+  fs.rmSync(p.report, { force: true }); // Never accept a stale report after failed cleanup.
 
   const start = Date.now();
   const out = fs.openSync(p.outLog, 'w');
-  const err = fs.openSync(p.errLog, 'w');
-  const spawnOpts = { cwd: workDir, stdio: ['ignore', out, err], detached: !IS_WIN, windowsHide: true };
-  let child;
-  if (launcher.viaCmd) {
-    const line = [launcher.pre[3], ...args].map(cmdQuote).join(' ');
-    child = spawn(launcher.cmd, ['/d', '/s', '/c', `"${line}"`], { ...spawnOpts, windowsVerbatimArguments: true });
-  } else child = spawn(launcher.cmd, fullArgs, spawnOpts);
+  let child, err;
+  try {
+    err = fs.openSync(p.errLog, 'w');
+    child = spawn(launcher.cmd, fullArgs, { cwd: workDir, stdio: ['ignore', out, err],
+      detached: !IS_WIN, windowsHide: true, windowsVerbatimArguments: !!launcher.viaCmd });
+  } finally {
+    fs.closeSync(out);
+    if (err !== undefined) fs.closeSync(err);
+  }
 
   let timedOut = false, timer, watchdog, deadline;
   const exitCode = await new Promise((resolve) => {
@@ -345,7 +370,6 @@ export async function run(o) {
   });
   clearTimeout(timer);
   clearTimeout(watchdog);
-  fs.closeSync(out); fs.closeSync(err);
   const minutes = Math.round((Date.now() - start) / 6000) / 10;
 
   const stdout = fs.readFileSync(p.outLog, 'utf8');
@@ -432,7 +456,7 @@ async function main() {
     const r = await run(o);
     if (r.dryRun) { console.log(JSON.stringify(r, null, 2)); return; }
     console.log(o.json ? JSON.stringify(r, null, 2) : summarise(r));
-    process.exit(r.code);
+    process.exitCode = r.code;
   } catch (e) {
     console.error(e instanceof UsageError ? `${e.message}\n${HELP}` : `delegate failed: ${e.message}`);
     process.exit(e instanceof UsageError ? 64 : 1);
