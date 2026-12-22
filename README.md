@@ -19,7 +19,7 @@ you ──▶ Claude (contract, implementation, verification, merge)
 - **Check the handoff.** Declare exact `outputs` in an isolated worktree. A read-only reviewer with `from` sees the same verified files. Use `--reuse` to retain intact, independent deliveries after an interruption.
 
 - **Claude writes code.** For example, Claude implements checkout state and recovery while Codex owns pricing and agy builds the cart view. Another model reviews Claude’s changes.
-- **Evidence for routing.** After checking a result independently, Claude can run `node skills/usta/scripts/fanout.mjs --record api implementation pass` from the project root (adjust the script path and run ID). Use `--history implementation` for 30 days of project-local results. Only explicitly assessed runs count.
+- **Evidence for routing.** After checking a result independently, Claude can run `node skills/usta/scripts/fanout.mjs --record api implementation pass` from the project root (adjust the script path and run ID). Use `--history implementation` for 30 days of project-local results. Only explicitly assessed runs count. Use the same optional `--size small|medium|large` on `--record` and `--route` to compare like-sized work.
 - **Optional spending guard.** Set `"tokenBudget": 25000` at the top of a plan to run workers serially and pause new work when reported usage reaches the threshold or is unknown. One invocation can go over. This excludes Claude’s own usage. Omit it for parallelism.
 - **Complete handoffs.** Only a successful exit with `DONE` releases dependents. Partial results wait for Claude to resolve them.
 

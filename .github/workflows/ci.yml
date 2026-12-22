@@ -12,6 +12,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [18, 22]
+        include:
+          - os: macos-15-intel
+            node: 22
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,3 +31,4 @@ jobs:
         with:
           node-version: 22
       - run: node skills/usta/scripts/delegate.mjs --help
+      - run: node evals/dispatch.mjs

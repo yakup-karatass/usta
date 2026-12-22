@@ -93,7 +93,7 @@ Use `node <skill>/scripts/fanout.mjs --plan .usta/plan.json` to run multiple bri
 
 ## Verified handoffs and recovery
 
-Use `outputs` on a clean isolated writer with an exact list of Git-visible changes, including its tests. Names are worktree-relative with forward slashes. Files must be nonempty regular files up to 16 MiB each. Deletions, extra files, ignored outputs, links, missing Git evidence and commits are unsupported. Use an ordinary worktree plus manual inspection for migrations or open-ended edits. Ignored files are outside Git scope checks. Treat the checkout as untrusted.
+Use `outputs` on a clean isolated writer at the project HEAD with an exact list of Git-visible changes, including its tests. Names are worktree-relative with forward slashes. Files must be nonempty regular files up to 16 MiB each. Deletions, extra files, ignored outputs, links, conflicting staged versions, missing Git evidence and commits are unsupported. Use an ordinary worktree plus manual inspection for migrations or open-ended edits. Ignored files are outside Git scope checks. Treat the checkout as untrusted.
 
 A read-only task with `"from":"api"` implicitly depends on api, must use a different CLI, and runs in the producer's tree. Usta compares file contents and base revision before and after review. Do not merge, modify or remove that tree between steps. This verifies file identity only. Run the acceptance tests in a suitable environment and check review findings before integration.
 
@@ -103,7 +103,7 @@ If a worker stalls, capture the smallest reproducer, check its session ID and re
 
 ## Choosing a team
 
-`preflight.mjs --route implementation --units 3 --json` returns an advisory team without invoking paid model turns. Count independent units including the lead. A small edit stays with Claude. For reviews pass `--route review --author codex` (or agy/claude). The recommendation excludes the author, unavailable workers and agy with a low quota warning. Confirm candidate slugs separately. A supplied pair of model names uses at least three independent local verdicts per model over the last 30 days, matched on category and access. Rank by (passes + 1) / (attempts + 2), using mean reported tokens only on ties with complete measurements. Token accounting differs by provider. Sparse data falls back to the task default. No history may override user instructions.
+`preflight.mjs --route implementation --units 3 --json` returns an advisory team without invoking paid model turns. Count independent units including the lead. A small edit stays with Claude. For reviews pass `--route review --author codex` (or agy/claude). The recommendation excludes the author, unavailable workers and agy with a low quota warning. Confirm candidate slugs separately. A supplied pair of model names uses at least three independent local verdicts per model over the last 30 days, matched on category, access and optional size. Use the same `--size small|medium|large` when recording and routing. Size represents effort within a work unit. Units count independent parts. Unlabeled samples stay separate. Rank by (passes + 1) / (attempts + 2), using mean reported tokens only on ties with complete measurements. Token accounting differs by provider. Sparse data falls back to the task default. No history may override user instructions.
 
 ## Simplicity check
 

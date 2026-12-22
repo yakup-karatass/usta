@@ -57,8 +57,17 @@ function dependsOn(task, id, byId) {
   return false;
 }
 
+function treeKey(dir) {
+  const stat = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (stat?.ino) return `${stat.dev}:${stat.ino}`;
+  return process.platform === 'linux' ? dir : dir.toLowerCase();
+}
+
 export function validatePlan(raw, project = process.cwd()) {
   if (!raw || !Array.isArray(raw.tasks) || raw.tasks.length === 0) throw new PlanError('plan needs a non-empty "tasks" array');
+  for (const key of Object.keys(raw)) {
+    if (!['tasks', 'defaults', 'maxParallel', 'tokenBudget'].includes(key)) throw new PlanError(`unknown plan key "${key}"`);
+  }
   const defaults = raw.defaults ?? {};
   if (typeof defaults !== 'object' || Array.isArray(defaults)) throw new PlanError('invalid defaults');
   for (const key of Object.keys(defaults)) if (!TASK_KEYS.has(key)) throw new PlanError(`unknown default "${key}"`);
@@ -93,14 +102,17 @@ export function validatePlan(raw, project = process.cwd()) {
   // Greedy scheduling can overlap waves. Writers to a tree must form a
   // dependency chain, possibly through intervening read-only tasks.
   const lastWriter = new Map();
-  const reserved = new Set(tasks.filter(t => t.outputs).map(t => path.resolve(project, '.usta', 'wt', t.id)));
+  const reserved = new Set(tasks.filter(t => t.outputs).map(t => treeKey(path.resolve(project, '.usta', 'wt', t.id))));
   for (const t of waves.flat()) {
     if (t.access !== 'write') continue;
     const dir = path.resolve(project, t.worktree ? path.join('.usta', 'wt', t.id) : t.workDir || '.');
-    if (!t.outputs && reserved.has(dir)) throw new PlanError('delivery worktrees are reserved for their producer');
-    // Resolve aliases (including junctions and case-insensitive volumes) by physical identity.
-    const stat = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
-    const tree = stat?.ino ? `${stat.dev}:${stat.ino}` : process.platform === 'linux' ? dir : dir.toLowerCase();
+    if (!t.outputs && reserved.size) {
+      for (let parent = dir;; parent = path.dirname(parent)) {
+        if (reserved.has(treeKey(parent))) throw new PlanError('delivery worktrees are reserved for their producer');
+        if (path.dirname(parent) === parent) break;
+      }
+    }
+    const tree = treeKey(dir);
     const previous = lastWriter.get(tree);
     if (previous && !dependsOn(t, previous, byId)) throw new PlanError(`${t.id} and ${previous} write to the same tree in parallel; give each "worktree": true`);
     lastWriter.set(tree, t.id);
@@ -191,7 +203,7 @@ function runOne(project, t, onLine, source) {
       if (source) verifySource();
       if (t.outputs) {
         if (fs.existsSync(path.join(project, '.usta', 'runs', t.id, 'delivery.json'))) throw new Error('prior delivery exists, use --reuse or a new id');
-        base = beginDelivery(workDir);
+        base = beginDelivery(workDir, project);
         fingerprint = taskDigest(project, t);
       }
     }
@@ -309,29 +321,43 @@ async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === '--record' || argv[0] === '--history') {
     try {
-      if (argv[0] === '--record' && argv.length === 4) record(process.cwd(), ...argv.slice(1));
+      if (argv[0] === '--record' && (argv.length === 4 || (argv.length === 6 && argv[4] === '--size'))) {
+        record(process.cwd(), argv[1], argv[2], argv[3], argv[5]);
+      }
       else if (argv[0] === '--history' && argv.length === 2) console.log(JSON.stringify(history(process.cwd(), argv[1])));
-      else throw new PlanError('expected --record <run-id> <kind> pass|fail or --history <kind>');
+      else throw new PlanError('expected --record <run-id> <kind> pass|fail [--size small|medium|large] or --history <kind>');
     } catch (e) { console.error(e.message); process.exitCode = 64; }
     return;
   }
-  const get = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
-  if (argv.includes('-h') || argv.includes('--help') || !get('--plan')) {
-    console.log('fanout.mjs --record <run-id> <kind> pass|fail | --history <kind>');
+  if (!argv.length || argv.includes('-h') || argv.includes('--help')) {
+    console.log('fanout.mjs --record <run-id> <kind> pass|fail [--size small|medium|large] | --history <kind>');
     console.log('usage: node fanout.mjs --plan <plan.json> [--max-parallel N] [--reuse id,id] [--dry-run] [--json]');
-    process.exit(get('--plan') || argv.includes('-h') || argv.includes('--help') ? 0 : 64);
+    process.exitCode = argv.length ? 0 : 64;
+    return;
   }
-  let plan;
-  try {
-    plan = loadPlan(get('--plan'));
-    if (argv.includes('--max-parallel')) plan.maxParallel = parallelLimit(get('--max-parallel'), '--max-parallel');
-  } catch (e) { console.error(e.message); process.exit(64); }
-  const project = projectFor(get('--plan'));
+  const opts = new Map();
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    if (opts.has(flag)) throw new PlanError(`duplicate option: ${flag}`);
+    if (['--json', '--dry-run'].includes(flag)) opts.set(flag, true);
+    else if (['--plan', '--reuse', '--max-parallel'].includes(flag)) {
+      const value = argv[++i];
+      if (flag === '--max-parallel') parallelLimit(value, flag);
+      if (!value || value.startsWith('--')) throw new PlanError(`${flag} needs a value`);
+      opts.set(flag, value);
+    } else throw new PlanError(`unknown option: ${flag}`);
+  }
+  if (!opts.has('--plan')) throw new PlanError('missing --plan');
+  const plan = loadPlan(opts.get('--plan'));
+  if (opts.has('--max-parallel')) plan.maxParallel = Number(opts.get('--max-parallel'));
+  const project = projectFor(opts.get('--plan'));
+  const reuse = opts.get('--reuse')?.split(',') ?? [];
   for (const t of plan.tasks) {
-    if (!fs.existsSync(path.join(project, '.usta', 'runs', t.id, 'task.md'))) { console.error(`missing brief: .usta/runs/${t.id}/task.md`); process.exit(64); }
+    const dir = path.join(project, '.usta', 'runs', t.id);
+    if (!fs.statSync(path.join(dir, 'task.md'), { throwIfNoEntry: false })?.isFile()) throw new PlanError(`missing brief: .usta/runs/${t.id}/task.md`);
+    if (fs.existsSync(path.join(dir, 'running.json'))) throw new PlanError(`${t.id}: active or interrupted run`);
+    if (!reuse.includes(t.id) && fs.existsSync(path.join(dir, 'delivery.json'))) throw new PlanError(`${t.id}: prior delivery, use --reuse or a new id`);
   }
-  const reuse = argv.includes('--reuse') ? (get('--reuse') || '').split(',') : [];
-  if (argv.filter(a => a === '--reuse').length > 1) throw new PlanError('use --reuse once with comma-separated ids');
   if (argv.includes('--dry-run')) {
     restore(plan, project, reuse);
     plan.waves.forEach((w, i) => console.log(`wave ${i + 1}: ${w.map((t) => `${t.id}(${reuse.includes(t.id) ? 'reused,' : ''}${t.agent},${t.access}${t.worktree ? ',wt' : ''})`).join('  ')}`));

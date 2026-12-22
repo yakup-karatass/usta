@@ -415,3 +415,83 @@ test('reuse never silently starts a missing or unverified worker', t => {
     assert.equal(p.started('a'), false);
   }
 });
+
+test('typos in budget or dry-run never turn a preview into paid execution', t => {
+  const p = project(t);
+  p.brief('a');
+  for (const argv of [['--dryrun'], ['--reusee', 'a'], ['--dry-run', '--dry-run'], ['--max-parallel', '2', '--max-parallel', '1'],
+    ['--reuse', '--json'], ['--plan', 'another.json'], ['--json', 'extra']]) {
+    p.invoke({ tasks: [a] }, 64, ...argv);
+    assert.equal(p.started('a'), false);
+  }
+  p.invoke({ tasks: [a], tokenBuget: 20 }, 64);
+  assert.equal(p.started('a'), false);
+});
+
+test('a locked run prevents the rest of a new plan from starting', t => {
+  const p = project(t);
+  p.brief('a');
+  p.brief('b');
+  fs.writeFileSync(path.join(p.dir, 'runs', 'b', 'running.json'), '{"pid":123}');
+  const result = p.invoke({ tasks: [a, b] }, 64);
+  assert.match(result.stderr, /active or interrupted/);
+  assert.equal(p.started('a'), false);
+});
+
+test('a reserved worktree cannot have a second writer through a nested path or alias', t => {
+  const p = project(t);
+  const tree = path.join(p.dir, 'wt', 'a');
+  const alias = path.join(p.dir, 'alias');
+  fs.mkdirSync(tree, { recursive: true });
+  fs.symlinkSync(tree, alias, 'junction');
+  for (const workDir of [tree, path.join(tree, 'nested'), alias, path.join(alias, 'new')]) {
+    assert.throws(() => validatePlan({ tasks: [build, { ...b, ...writers, workDir, dependsOn: ['a'] }] }, p.work), /reserved/);
+  }
+});
+
+test('a stale completed delivery never gets silently regenerated in a new plan', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a', { files: { 'api example.txt': 'v1' } });
+  p.brief('b');
+  p.invoke({ tasks: [build] }, 0);
+  const r = p.invoke({ tasks: [b, build] }, 64);
+  assert.match(r.stderr, /prior delivery/);
+  assert.equal(p.started('b'), false);
+});
+
+test('producer cannot start from an older checkout even when its worktree is clean', t => {
+  const p = project(t);
+  const git = p.init();
+  p.brief('a', { files: { 'api example.txt': 'v1' } });
+  git('worktree', 'add', '-q', '-b', 'usta/a', path.join(p.dir, 'wt', 'a'));
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'new revision');
+  const [result] = p.execute({ tasks: [build] }, 2);
+  assert.match(result.error, /HEAD/);
+  assert.equal(p.started('a'), false);
+});
+
+test('reuse refuses a different staged version hiding behind the expected working file', t => {
+  const p = project(t);
+  const git = p.init();
+  p.brief('a', { files: { 'api example.txt': 'approved' } });
+  p.invoke({ tasks: [build] }, 0);
+  const root = path.join(p.dir, 'wt', 'a');
+  const file = path.join(root, 'api example.txt');
+  fs.writeFileSync(file, 'staged alternative');
+  git('-C', root, 'add', 'api example.txt');
+  fs.writeFileSync(file, 'approved');
+  assert.match(p.invoke({ tasks: [build] }, 64, '--reuse', 'a').stderr, /staged/);
+});
+
+test('reuse rejects an output replaced with a link', { skip: process.platform === 'win32' }, t => {
+  const p = project(t);
+  p.init();
+  p.brief('a', { files: { 'api example.txt': 'approved' } });
+  p.invoke({ tasks: [build] }, 0);
+  const file = path.join(p.dir, 'wt', 'a', 'api example.txt');
+  const moved = path.join(p.dir, 'unrelated.txt');
+  fs.renameSync(file, moved);
+  fs.symlinkSync(moved, file);
+  assert.match(p.invoke({ tasks: [build] }, 64, '--reuse', 'a').stderr, /symlink/);
+});

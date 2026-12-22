@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.1
+
+- Stop malformed previews, misspelled budgets, stale worktrees and divergent staged outputs before they can invalidate a handoff. Reuse now checks executable permissions. Recheck existing 2.4.0 deliveries manually.
+- Compare task sizes separately when labeled. Exclude changed metadata from new local verdicts. Add Intel Mac CI coverage alongside ARM.
+
 ## 2.4.0
 
 - Preflight recommends a team from independent units, available tools, reviewer independence, quota signals and comparable local outcomes.

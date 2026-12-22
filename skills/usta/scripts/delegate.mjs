@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.4.0';
+export const VERSION = '2.4.1';
 const IS_WIN = process.platform === 'win32';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 

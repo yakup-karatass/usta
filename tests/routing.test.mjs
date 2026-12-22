@@ -41,3 +41,36 @@ test('routing refuses ambiguous requests and invented fields', () => {
     assert.throws(() => routeRequest(['--route', ...args], checks, '.'), PlanError);
   }
 });
+
+test('history compares only the requested task size and drops altered verdict evidence', async t => {
+  const { sandbox } = await import('./helpers.mjs');
+  const { record, history } = await import('../skills/usta/scripts/routing.mjs');
+  const { default: path } = await import('node:path');
+  const { default: fs } = await import('node:fs');
+  const { root } = sandbox(t);
+  const args = ['--route', 'implementation', '--codex-model', models.codex, '--agy-model', models.agy];
+  const when = new Date().toISOString();
+  for (const size of ['small', 'large']) {
+    for (const agent of ['codex', 'agy']) {
+      for (let i = 0; i < 3; i++) {
+        const id = size + agent + i;
+        const dir = path.join(root, '.usta', 'runs', id);
+        fs.mkdirSync(dir, { recursive: true });
+        const meta = { when, access: 'write', agent, model: models[agent], gitChecked: true, exit: 0, code: 0, status: 'DONE' };
+        fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify(meta));
+        const pass = (agent === 'codex') === (size === 'small');
+        record(root, id, 'implementation', pass ? 'pass' : 'fail', size);
+      }
+    }
+  }
+  const route = size => routeRequest([...args, '--size', size], checks, root);
+  assert.equal(route('small').workers[0].agent, 'codex');
+  assert.equal(route('large').workers[0].agent, 'agy');
+  assert.equal(routeRequest(args, checks, root).reason, 'task default');
+  assert.throws(() => route('huge'), PlanError);
+  assert.equal(history(root, 'implementation').length, 4);
+  const edited = path.join(root, '.usta', 'runs', 'largeagy1', 'meta.json');
+  const meta = JSON.parse(fs.readFileSync(edited));
+  fs.writeFileSync(edited, JSON.stringify({ ...meta, tokens: { total: 99 } }));
+  assert.equal(route('large').reason, 'task default');
+});

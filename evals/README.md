@@ -4,6 +4,8 @@ The core tests, browser regression and model pilot answer different questions. N
 
 ## Repeatable checks
 
+- `node evals/dispatch.mjs` scores 20 deterministic routing cases using the production recommendation function. The host's split, availability and historical outcomes are synthetic. It checks that a single cohesive task stays local, reviewers differ from authors, low quota excludes workers and comparable history can change selection. It does not measure prompt interpretation, throughput or model quality.
+
 - `npm test` exercises real Git worktrees and deterministic fake workers. It covers delivery integrity, review isolation, interrupted work, model selection, error handling and compact logs. `triggers.json` is a set of proposed activation prompts. Its packaging test checks structure and balance only.
 - `node evals/ui.mjs` starts a disposable loopback site and checks a good page and a deliberately broken page. It requires an existing Playwright installation with Chromium. Append `--chrome` for installed Chrome. Inspect the captures under `.usta/ui/`. The probe checks layout and control actionability. A person must still judge visual quality.
 - `node skills/usta/scripts/report.mjs --compact <file>` can be compared against the original log by byte count. Check that the original failure and its location survive. Never use the excerpt as a substitute for the test process exit code.

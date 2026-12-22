@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
-export const digest = data => createHash('sha256').update(data).digest('hex');
+const digest = data => createHash('sha256').update(data).digest('hex');
 
 export function validateDelivery(task, byId, ErrorType) {
   const fail = message => { throw new ErrorType(`${task.id}: ${message}`); };
@@ -31,19 +31,26 @@ function git(root, ...args) {
     timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-export function revision(root) {
+function revision(root) {
   return git(root, 'rev-parse', 'HEAD').trim();
 }
 
 function edits(root) {
   // Disable rename detection so both paths are checked. Include new, unstaged and staged files.
   return git(root, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all')
-    .split('\0').filter(Boolean).map(entry => entry.slice(3));
+    .split('\0').filter(Boolean).map(entry => {
+      if (entry[0] !== '?' && entry[0] !== ' ' && entry[1] !== ' ') {
+        throw new Error(`divergent staged and working versions: ${entry.slice(3)}`);
+      }
+      return entry.slice(3);
+    });
 }
 
-export function beginDelivery(root) {
+export function beginDelivery(root, project) {
+  const base = revision(root);
+  if (base !== revision(project)) throw new Error('producer HEAD differs from project HEAD');
   if (edits(root).length) throw new Error('producer tree has prior edits, inspect it or use a fresh id');
-  return revision(root);
+  return base;
 }
 
 export function delivery(root, names, base) {
@@ -60,7 +67,7 @@ export function delivery(root, names, base) {
     const stat = fs.statSync(file);
     if (!stat.isFile() || !stat.size) throw new Error(`empty or non-file output: ${name}`);
     if (stat.size > 16 * 1024 * 1024) throw new Error(`output exceeds 16 MiB: ${name}`);
-    return { name, digest: digest(fs.readFileSync(file)) };
+    return { name, digest: digest(fs.readFileSync(file)), executable: Boolean(stat.mode & 0o111) };
   });
   return { base, files };
 }
@@ -90,7 +97,7 @@ export function reuseDelivery(project, task, workDir) {
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'delivery.json'), 'utf8'));
   const meta = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
   if (saved.fingerprint !== taskDigest(project, task)) throw new Error('task or brief changed');
-  if (meta.when !== saved.when || meta.status !== 'DONE' || meta.code !== 0 || meta.exit !== 0 || !meta.gitChecked ||
+  if (meta.when !== saved.when || meta.status !== 'DONE' || meta.code !== 0 || meta.exit !== 0 || meta.gitChecked !== true ||
       meta.agent !== task.agent || meta.access !== 'write') throw new Error('missing successful run evidence');
   if (revision(project) !== saved.delivery.base) throw new Error('project HEAD changed');
   verifyDelivery(workDir, task.outputs, saved.delivery);

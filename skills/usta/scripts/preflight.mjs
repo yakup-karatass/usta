@@ -111,7 +111,7 @@ if (isMain) {
   const json = process.argv.includes('--json');
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
-    console.log('preflight.mjs [--json] [--quick | --route <kind> [--units N] [--author claude|codex|agy] [--codex-model slug] [--agy-model slug]]');
+    console.log('preflight.mjs [--json] [--quick | --route <kind> [--units N] [--size small|medium|large] [--author claude|codex|agy] [--codex-model slug] [--agy-model slug]]');
     process.exit(0);
   }
   const res = checks({ quick: args.includes('--quick') });
