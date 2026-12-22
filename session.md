@@ -4,6 +4,31 @@
 
 Ana dal `main`. Başlangıç `a8515dd` (2.3.0). Yalnızca bu çekirdeği geliştiriyoruz. Eski 3.0.0 dalından hiçbir şey taşınmayacak. Claude lider ve aktif geliştirici, Codex ile Antigravity (agy) bağımsız çalışanlar. Yeni zorunlu bağımlılık, varsayılan harcama sınırı veya harici veri aktarımı eklemiyoruz.
 
+**Durum:** 2.4.1 `main` dalında (`5515fb1`). Codex bu sürümü gönderdikten hemen sonra kullanım sınırına ulaştı. Gönderilmemiş kod kalmadı.
+
+### Buradan devam et
+
+1. `git pull --ff-only origin main`, `git status -sb`, `npm test`. Beklenen sonuç: 130 testten 129 geçer, 1 platform testi atlanır.
+2. 2.4.1 için [Actions çalışması](https://github.com/yakup-karatass/usta/actions/runs/51087110106) sonucuna bak. Son kontrolde yalnızca macOS Node 18 işi çalıştırıcı bekliyordu, diğer işler geçmişti.
+3. Aşağıdaki listeden sıradaki işi seç.
+
+### Sekiz başlık
+
+Hepsinin ilk sürümü 2.4.x içinde. Kalanlar öneridir, henüz başlanmadı.
+
+| Başlık | Var olan | Kalan |
+|---|---|---|
+| Takım seçimi | `preflight.mjs --route`, `routing.mjs` | Gerçek görevlerde önerinin doğruluğunu ölçmek |
+| Bağlam tasarrufu | `report.mjs --compact` | Token etkisini ölçmek, büyük diff'leri bölmek |
+| Doğrulanmış teslim | `delivery.mjs`, `outputs`, `from` | API sözleşmesi ve kabul testleri hâlâ liderin elle kontrolünde |
+| Performanstan öğrenme | `--record`, `--size` | Karşılaştırma için kategori ve model başına en az 3 doğrulanmış örnek toplamak |
+| Kurtarma | `--resume`, `--reuse`, `running.json` | Kota dolunca kalan işi başka çalışana aktarmak |
+| Tasarım kalitesi | `ui-check.mjs`, playbook kuralları | Gerçek bir arayüzde insan değerlendirmesi |
+| Sade kod | Playbook kontrolü | Etkisi ölçülmedi |
+| Değerlendirme | `evals/dispatch.mjs`, `evals/ui.mjs`, `evals/booking.mjs` | Tek canlı pilot var, farklı boyutta görevler ve tekrarlar gerekli |
+
+**Önerilen sıra:** önce değerlendirme görevlerini çoğalt, sonra kota devri. Tek pilotta Claude tek başına daha hızlıydı, ekibin faydası henüz gösterilmedi.
+
 ## Oturum günlüğü (UTC)
 
 - 14:30 — Temiz main kontrol edildi. Sekiz başlık için öncelik sırası belirlendi. İlk hedef bağımlı işlerin doğru çıktıyı kullanması. Sonra görev seçimi, yerel geçmiş, bağlam tasarrufu, kurtarma, tasarım, sade kod ve karşılaştırmalı değerlendirme.
@@ -20,3 +45,5 @@ Ana dal `main`. Başlangıç `a8515dd` (2.3.0). Yalnızca bu çekirdeği gelişt
 - 14:46 — İlk CI Ubuntu ve Windows Node 18/22 ile help geçti. İki macOS işi sırada. 4 yeni hata senaryosu yeniden üretildi ve düzeltildi. Tanınmayan plan anahtarları, hatalı CLI bayrakları, meşgul görevler ve daha önce teslim edilmiş kimlikler plan çalıştırılmadan reddediliyor. 47/47 görev testi geçti.
 - 14:47 — Görev başına --size small|medium|large ile örnekleri ayırdık. Sonucu sonradan değiştirilen yeni meta.json kayıtları sıralamadan çıkıyor. 51/51 görev ve öğrenme testi geçti. Bu yerel dosya bütünlüğü kontrolüdür, dışarıdan alınan dosyalara güven anlamına gelmez.
 - 14:49 — 2.4.1 adayı eski worktree ve farklı staged içeriklerini reddediyor. 130 testten 129 geçti, 1 platform atlaması (Mac 18/22/24 ve Linux 22). node evals/dispatch.mjs 20/20 sentetik görev seçimi geçti. Bu başarı oranı gerçek model performansı değildir. CI matrisine Intel Mac 22 eklendi, ARM Mac kontrolleri duruyor.
+- 14:49 — 2.4.1, `5515fb1` olarak `main` dalına gönderildi. Codex kullanım sınırına ulaştı ve oturum burada durdu.
+- 15:05 — Claude devraldı. GitHub ile yerel kopya aynı, Mac Node 24 üzerinde 129 test geçti, 1 atlandı. Yalnızca bu devir notu eklendi, kod değişmedi.
