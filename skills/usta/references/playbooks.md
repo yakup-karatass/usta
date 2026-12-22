@@ -2,9 +2,15 @@
 
 Pick the closest playbook, adapt it to the project, and keep briefs short. Combine with `assets/contract-template.md` and `assets/roles/*.md`.
 
+## Visual checks for web and mobile
+
+Start with the user's references, real content and the project's existing components. Identify the primary action and a visual priority tied to the product. For a timetable, prioritize scan-friendly aligned times and route changes. For a gallery, let image scale and cropping lead. Use a consistent type scale, spacing rhythm and contrast. Remove decorative cards, badges, gradients, placeholder copy and invented metrics that compete with the task.
+
+Have one owner build the visual system. Claude implements a distinct interaction such as preserving input after a failed save. Check the rendered flow at a narrow and a wide viewport with long localized text, empty/loading/error states, focus order and keyboard input. Compare screenshots against the reference or stated intent, fix the largest mismatch and recheck. If rendering is unavailable, state exactly which visual checks remain. Avoid a second full implementation just to compare styles.
+
 ## Web app
 1. **Contract**: Claude writes and commits `CONTRACT.md` (routes, error codes, shared types, ports, validation limits) and minimal scaffold.
-2. **Parallel build**: Split API/backend and UI/frontend into separate worktrees (`worktree: true`). Alternate agents (e.g. Codex for API, agy Neon for UI). Tell each brief to install deps first (`npm.cmd install` on Windows) because fresh worktrees have no `node_modules`.
+2. **Parallel build**: Split API/backend and UI/frontend into separate worktrees (`worktree: true`). Claude implements the app shell and retry behavior in separate paths. Assign the API and UI by demonstrated strengths. Tell each brief to install deps first (`npm.cmd install` on Windows) because fresh worktrees have no `node_modules`.
 3. **Cross-review**: Run the opposite agent in `read` mode on each author's worktree using `assets/roles/reviewer.md`.
 4. **Fix loop**: Send triaged findings back to the original author using `assets/roles/fixer.md`.
 5. **Integrate & E2E**: Claude merges branches, regenerates lockfiles at root if both touched them, runs typecheck/build/unit tests, and runs real browser E2E.
@@ -78,7 +84,7 @@ Use `node <skill>/scripts/fanout.mjs --plan .usta/plan.json` to run multiple bri
 
 - Every task needs a brief at `.usta/runs/<id>/task.md`.
 - `"worktree": true` creates `.usta/wt/<id>` on branch `usta/<id>` from `HEAD`. Never share a tree between two parallel write tasks.
-- A task whose dependency is not `DONE` or `PARTIAL` is `SKIPPED`. If an agent hits quota/auth (exit 3), no further tasks start on that agent.
+- A task whose dependency did not exit successfully with `DONE` is `SKIPPED`. If an agent hits quota/auth (exit 3), no further tasks start on that agent.
 - Summary JSON is written to `.usta/fanout-<timestamp>.json`.
 
 ## Cost discipline

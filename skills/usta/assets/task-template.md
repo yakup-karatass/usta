@@ -7,6 +7,9 @@
 - Project root: <path>. Read first: <paths, max ~5>.
 - Relevant skill(s): <.agents/skills/<name>/SKILL.md or none>
 
+- Handoff (if shared): <producer → consumer, interface path, example input → expected output>
+- UI (if relevant): <design reference, real content, narrow/wide checks, key interaction and failure state>
+
 ## Scope
 - You may change: <paths/globs>
 - Do NOT change: <paths/globs>, lockfiles unless required, CI config, secrets, .env files.
@@ -23,9 +26,9 @@
 - Read code, run: <test/lint/build commands>.
 - If something is ambiguous, choose the simplest option and note it in the report. Do not ask questions.
 
-## Final report (your last message, max 40 lines, exactly this shape)
+## Final report (your last message, aim for 12 lines, preserve essential evidence, max 40 lines, exactly this shape)
 STATUS: DONE | PARTIAL | BLOCKED   (first line, exactly one of these words)
-SUMMARY: <2-4 lines>
+SUMMARY: <outcome and next consumer action, 1–2 lines>
 DECISIONS: <anything the contract left open and what you chose, or "none">
 CHANGED FILES: <path – one-line reason>
 COMMANDS RUN: <command → result>

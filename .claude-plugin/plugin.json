@@ -1,7 +1,7 @@
 {
   "name": "usta",
-  "version": "2.2.0",
-  "description": "Claude orchestrates OpenAI Codex CLI and Google Antigravity CLI (agy) as subagents: contract-first briefs, parallel git worktrees, verification, cross-model review. Windows, macOS, Linux; zero dependencies beyond Node and git.",
+  "version": "2.3.0",
+  "description": "Claude builds a feature slice and coordinates OpenAI Codex CLI and Google Antigravity CLI (agy) as subagents: contract-first briefs, parallel git worktrees, verification, cross-model review. Windows, macOS, Linux; zero dependencies beyond Node and git.",
   "license": "MIT",
   "homepage": "https://github.com/yakup-karatass/usta",
   "repository": "https://github.com/yakup-karatass/usta",

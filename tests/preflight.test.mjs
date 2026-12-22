@@ -187,3 +187,13 @@ test('Windows CLI shims with spaces use the same launch path for version and log
   p.env.USTA_CODEX_BIN = shim;
   assert.equal(byName(p.inspect()).codex.detail, 'codex test | Logged in');
 });
+
+test('preflight keeps a healthy agy available when Codex is missing', t => {
+  const p = project(t);
+  p.env.USTA_CODEX_BIN = p.missing;
+  const rows = p.cli(0);
+  assert.equal(rows.codex.level, 'WARN');
+  assert.equal(rows.agy.level, 'OK');
+  p.env.USTA_AGY_BIN = p.missing;
+  assert.equal(p.cli(1).codex.level, 'FAIL');
+});

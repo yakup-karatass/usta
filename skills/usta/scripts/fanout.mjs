@@ -17,8 +17,8 @@
 // Brief: <project>/.usta/runs/<id>/task.md must exist. "worktree": true creates .usta/wt/<id> on branch usta/<id>
 // from HEAD (committed files only) unless it exists. Paths in the plan are relative to the project (the plan's
 // grandparent when the plan lives in .usta/, else the cwd).
-// A task whose dependency did not finish DONE or PARTIAL is SKIPPED. After a quota/auth stop (exit 3) no new task
-// starts on that agent. Exit: 0 all DONE/PARTIAL, 2 any BLOCKED/SKIPPED/failed, 3 a quota stop happened, 64 bad plan.
+// A task whose dependency did not finish DONE with exit 0 is SKIPPED. After a quota/auth stop (exit 3) no new task
+// starts on that agent. Exit: 0 all DONE, 2 any BLOCKED/SKIPPED/failed, 3 a quota stop happened, 64 bad plan.
 
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -100,7 +100,11 @@ export function validatePlan(raw, project = process.cwd()) {
     if (previous && !dependsOn(t, previous, byId)) throw new PlanError(`${t.id} and ${previous} write to the same tree in parallel; give each "worktree": true`);
     lastWriter.set(tree, t.id);
   }
-  return { tasks, waves, maxParallel };
+  const { tokenBudget } = raw;
+  if (tokenBudget !== undefined && (!Number.isSafeInteger(tokenBudget) || tokenBudget < 1)) {
+    throw new PlanError('tokenBudget must be a positive integer');
+  }
+  return { tasks, waves, maxParallel, tokenBudget };
 }
 
 // Kahn's algorithm; throws on cycles. Waves are for display and the same-tree check; scheduling is greedy.
@@ -196,12 +200,15 @@ function runOne(project, t, onLine) {
 }
 
 export async function runPlan(plan, { project, maxParallel, onLine = console.error } = {}) {
-  const limit = maxParallel === undefined ? plan.maxParallel : parallelLimit(maxParallel, 'maxParallel');
+  const requested = maxParallel === undefined ? plan.maxParallel : parallelLimit(maxParallel, 'maxParallel');
+  // Usage is available only on completion. With a budget, never start a second job blind.
+  const limit = plan.tokenBudget ? 1 : requested;
+  let spent = 0, budgetStop = '';
   const results = new Map();
   const pending = new Map(plan.tasks.map((t) => [t.id, t]));
   const running = new Map();
   const stoppedAgents = new Set();
-  const ok = (id) => results.get(id)?.code === 0 && ['DONE', 'PARTIAL'].includes(results.get(id)?.status);
+  const ok = (id) => results.get(id)?.code === 0 && results.get(id)?.status === 'DONE';
 
   while (pending.size || running.size) {
     for (const [id, t] of pending) {
@@ -211,8 +218,21 @@ export async function runPlan(plan, { project, maxParallel, onLine = console.err
       pending.delete(id);
       if (!deps.every(ok)) { results.set(id, { id, agent: t.agent, status: 'SKIPPED', code: 2, reason: `dependency not DONE: ${deps.filter((d) => !ok(d)).join(', ')}` }); continue; }
       if (stoppedAgents.has(t.agent)) { results.set(id, { id, agent: t.agent, status: 'SKIPPED', code: 3, reason: `${t.agent} hit quota/auth earlier` }); continue; }
+      if (budgetStop) {
+        results.set(id, { id, agent: t.agent, status: 'SKIPPED', code: 2, reason: budgetStop });
+        continue;
+      }
       onLine(`[${new Date().toISOString().slice(11, 19)}] start ${id} (${t.agent} ${t.model || 'default'} ${t.access})`);
-      running.set(id, runOne(project, t, onLine).then((r) => { if (r.code === 3) stoppedAgents.add(t.agent); results.set(id, r); running.delete(id); }));
+      running.set(id, runOne(project, t, onLine).then((r) => {
+        if (r.code === 3) stoppedAgents.add(t.agent);
+        if (plan.tokenBudget) {
+          const total = r.tokens?.total;
+          if (!Number.isSafeInteger(total) || total <= 0) budgetStop = 'token usage unavailable';
+          else if ((spent += total) >= plan.tokenBudget) budgetStop = `token budget reached (${spent}/${plan.tokenBudget})`;
+        }
+        results.set(id, r);
+        running.delete(id);
+      }));
     }
     if (running.size) await Promise.race(running.values());
     else if (pending.size) {
@@ -223,7 +243,9 @@ export async function runPlan(plan, { project, maxParallel, onLine = console.err
   }
   const list = plan.tasks.map((t) => results.get(t.id));
   const code = list.some((r) => r.code === 3) ? 3 : list.every(r => ok(r.id)) ? 0 : 2;
-  return { code, results: list };
+  return { code, results: list, ...(plan.tokenBudget && {
+    budget: { limit: plan.tokenBudget, reported: spent, stop: budgetStop || null },
+  }) };
 }
 
 export function formatTable(results) {
@@ -236,10 +258,78 @@ function projectFor(planPath) {
   return path.basename(dir) === '.usta' ? path.dirname(dir) : process.cwd();
 }
 
+// Keep one independent verdict per run. Worker text is never evidence of acceptance.
+const categories = ['implementation', 'ui', 'test', 'review', 'research', 'fix'];
+
+function checkCategory(kind) {
+  if (!categories.includes(kind)) throw new PlanError(`kind must be one of ${categories.join(', ')}`);
+}
+
+function sample(project, id) {
+  const file = path.join(project, '.usta', 'runs', id, 'meta.json');
+  const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!['codex', 'agy'].includes(m.agent) || !['read', 'write'].includes(m.access) ||
+      !Number.isFinite(Date.parse(m.when)) || (m.model != null && !/^[\w./:-]{1,120}$/.test(m.model))) {
+    throw new PlanError('invalid run metadata');
+  }
+  return m;
+}
+
+export function record(project, id, kind, outcome) {
+  checkCategory(kind);
+  if (!/^[a-zA-Z0-9_.-]+$/.test(id) || /\.$/.test(id) || !['pass', 'fail'].includes(outcome)) {
+    throw new PlanError('expected --record <run-id> <kind> pass|fail');
+  }
+  const m = sample(project, id);
+  if (m.quota || m.code === 3 || m.resumed || m.timedOut) throw new PlanError('exclude interrupted, resumed and quota runs');
+  if (outcome === 'pass' && (m.code !== 0 || m.exit !== 0 || m.status !== 'DONE' || !m.gitChecked ||
+      (m.access === 'read' && m.changed !== 0))) throw new PlanError('run is ineligible for a pass');
+  const dir = path.join(project, '.usta', 'feedback');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ when: m.when, kind, outcome }), { flag: 'wx' });
+}
+
+export function history(project, kind, now = Date.now()) {
+  checkCategory(kind);
+  const dir = path.join(project, '.usta', 'feedback');
+  if (!fs.existsSync(dir)) return [];
+  const groups = new Map();
+  for (const file of fs.readdirSync(dir)) {
+    if (!/^[\w.-]+\.json$/.test(file)) continue;
+    try {
+      const v = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+      if (v.kind !== kind || !['pass', 'fail'].includes(v.outcome)) continue;
+      const age = now - Date.parse(v.when);
+      if (!(age >= 0 && age <= 30 * 86400000)) continue;
+      const m = sample(project, file.slice(0, -5));
+      if (m.when !== v.when) continue;
+      const key = JSON.stringify([m.agent, m.model, m.access]);
+      if (!groups.has(key)) groups.set(key, { agent: m.agent, model: m.model || null, access: m.access, passed: 0, runs: 0, usage: [] });
+      const row = groups.get(key);
+      row.runs++;
+      if (v.outcome === 'pass') row.passed++;
+      if (Number.isSafeInteger(m.tokens?.total) && m.tokens.total > 0) row.usage.push(m.tokens.total);
+    } catch { /* missing or malformed local history cannot guide a decision */ }
+  }
+  return [...groups.values()].map(({ usage, ...row }) => ({
+    ...row, measured: usage.length,
+    meanTokens: usage.length ? Math.round(usage.reduce((a, b) => a + b, 0) / usage.length) : null,
+  })).sort((a, b) => b.runs - a.runs);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === '--record' || argv[0] === '--history') {
+    try {
+      if (argv[0] === '--record' && argv.length === 4) record(process.cwd(), ...argv.slice(1));
+      else if (argv[0] === '--history' && argv.length === 2) console.log(JSON.stringify(history(process.cwd(), argv[1])));
+      else throw new PlanError('expected --record <run-id> <kind> pass|fail or --history <kind>');
+    } catch (e) { console.error(e.message); process.exitCode = 64; }
+    return;
+  }
   const get = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
   if (argv.includes('-h') || argv.includes('--help') || !get('--plan')) {
+    console.log('fanout.mjs --record <run-id> <kind> pass|fail | --history <kind>');
     console.log('usage: node fanout.mjs --plan <plan.json> [--max-parallel N] [--dry-run] [--json]');
     process.exit(get('--plan') || argv.includes('-h') || argv.includes('--help') ? 0 : 64);
   }
@@ -259,6 +349,7 @@ async function main() {
   const res = await runPlan(plan, { project });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   fs.writeFileSync(path.join(project, '.usta', `fanout-${stamp}.json`), JSON.stringify(res, null, 2));
+  if (res.budget) console.error(`Reported tokens: ${res.budget.reported}/${res.budget.limit}. ${res.budget.stop || ''}`);
   console.log(argv.includes('--json') ? JSON.stringify(res, null, 2) : formatTable(res.results));
   process.exitCode = res.code;
 }

@@ -391,7 +391,7 @@ export function loadRuns({ project = process.cwd(), runs = '', since = '', warn 
     const tokens = normaliseTokens(rawMeta.tokens);
 
     const attention = [];
-    if (status === 'BLOCKED') attention.push('BLOCKED');
+    if (status === 'BLOCKED' || status === 'PARTIAL') attention.push(status);
     else if (status === 'UNKNOWN') attention.push('status UNKNOWN');
     if (timedOut) attention.push('timed out');
     if (quota) attention.push(`quota: ${quota}`);

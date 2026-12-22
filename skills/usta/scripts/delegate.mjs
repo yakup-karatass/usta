@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.2.0';
+export const VERSION = '2.3.0';
 const IS_WIN = process.platform === 'win32';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
@@ -267,13 +267,13 @@ export function extractSessionId(agent, stdout, stderr) {
 /** Token usage. Codex prints "tokens used" then a total with locale grouping (80,130 / 80.130); agy's JSON has a usage object. */
 export function extractTokens(agent, stdout, stderr) {
   if (agent === 'codex') {
-    const m = String(stderr).match(/tokens used\s*[:\r\n]*\s*([\d][\d.,\u00a0\u202f ]*)/i);
+    const m = [...String(stderr).matchAll(/(?:^|\n)tokens used\s*[:\r\n]*\s*([\d][\d.,\u00a0\u202f ]*)/gi)].at(-1);
     if (!m) return null;
     const total = Number(m[1].replace(/[^\d]/g, ''));
     return Number.isFinite(total) && total > 0 ? { input: null, output: null, total } : null;
   }
   try {
-    const u = JSON.parse(stdout).usage;
+    const u = JSON.parse(stdout.trim().split(/\r?\n/).at(-1)).usage;
     if (!u || typeof u !== 'object') return null;
     const n = (v) => (Number.isFinite(v) && v >= 0 ? v : null);
     return { input: n(u.input_tokens), output: n(u.output_tokens), total: n(u.total_tokens) };
@@ -432,6 +432,7 @@ export async function run(o) {
 export function summarise(r) {
   const lines = [`[${r.agent}] code=${r.code} exit=${r.exit} timedOut=${r.timedOut} minutes=${r.minutes} access=${r.access} model=${r.model || 'default'} effort=${r.effort || 'default'}`,
     r.statusLine];
+  if (r.tokens?.total) lines.push(`reported tokens: ${r.tokens.total}`);
   if (r.quota) lines.push(`QUOTA/AUTH: ${r.quota} Stop using this agent for the session; tell the user.`);
   if (!r.gitChecked) lines.push('WARNING: no git snapshot, scope was NOT checked. Review changed files by hand.');
   if (r.sessionId && r.code !== 0) lines.push(`resume: add --resume ${r.sessionId} [--message "<what to do next>"] to continue this session`);

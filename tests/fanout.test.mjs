@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PlanError, runPlan, validatePlan } from '../skills/usta/scripts/fanout.mjs';
+import { history, record, PlanError, runPlan, validatePlan } from '../skills/usta/scripts/fanout.mjs';
 import { initRepo, local, sandbox } from './helpers.mjs';
 
 const fanout = local('../skills/usta/scripts/fanout.mjs');
@@ -127,10 +127,10 @@ test('fanout dry-run prints dependency waves and creates no worktrees or results
   for (const task of tasks) assert.equal(p.started(task.id), false);
 });
 
-test('fanout runs two at once, caps parallelism and waits for DONE and PARTIAL dependencies', t => {
+test('fanout runs two at once, caps parallelism and waits for all DONE dependencies', t => {
   const p = project(t);
   p.init();
-  p.brief('a', { waitFor: 'b', status: 'PARTIAL' });
+  p.brief('a', { waitFor: 'b' });
   p.brief('b', { waitFor: 'a' });
   p.brief('c');
   p.brief('review');
@@ -139,7 +139,7 @@ test('fanout runs two at once, caps parallelism and waits for DONE and PARTIAL d
     a, b, { id: 'c', agent: 'codex' },
   ];
   const results = p.execute({ maxParallel: 2, tasks }, 0);
-  assert.deepEqual(results.map(r => [r.status, r.code]), [['DONE', 0], ['PARTIAL', 0], ['DONE', 0], ['DONE', 0]]);
+  assert.deepEqual(results.map(r => [r.status, r.code]), [['DONE', 0], ['DONE', 0], ['DONE', 0], ['DONE', 0]]);
   const [first, second, third, review] = ['a', 'b', 'c', 'review'].map(p.timing);
   assert.ok(Math.max(first.start, second.start) < Math.min(first.end, second.end), 'a and b must overlap');
   assert.ok(third.start >= Math.min(first.end, second.end), 'c needs a free slot');
@@ -244,4 +244,63 @@ test('fanout keeps plan order within waves with shared and repeated dependencies
   const tasks = [a, b, { ...a, id: 'c', dependsOn: ['b', 'b'] }, { ...a, id: 'd', dependsOn: ['a'] },
     { ...a, id: 'e', dependsOn: ['c', 'd'] }];
   assert.deepEqual(validatePlan({ tasks }).waves.map(w => w.map(t => t.id)), [['a', 'b'], ['c', 'd'], ['e']]);
+});
+
+test('partial output stops downstream work even if the worker exited cleanly', t => {
+  const p = project(t);
+  p.brief('a', { status: 'PARTIAL' });
+  p.brief('b');
+  const results = p.execute({ tasks: [a, { ...b, dependsOn: ['a'] }] }, 2);
+  assert.equal(results[1].status, 'SKIPPED');
+  assert.equal(p.started('b'), false);
+});
+
+test('token budget counts completed tasks before starting independent work', t => {
+  const p = project(t);
+  p.brief('a', { tokens: 35 });
+  p.brief('second', { tokens: 65 });
+  p.brief('b');
+  const results = p.execute({ tokenBudget: 100, tasks: [a, { ...a, id: 'second' }, b] }, 2);
+  assert.match(results[2].reason, /100\/100/);
+  assert.equal(p.started('b'), false);
+  assert.ok(p.timing('second').start >= p.timing('a').end);
+});
+
+test('missing usage pauses budgeted work and invalid token budgets fail before dispatch', t => {
+  const p = project(t);
+  for (const tokenBudget of [-1, '100', 1.1, 0, null]) assert.throws(() => validatePlan({ tokenBudget, tasks: [a] }), PlanError);
+  p.brief('a');
+  p.brief('b');
+  const results = p.execute({ tokenBudget: 10, tasks: [a, b] }, 2);
+  assert.match(results[1].reason, /usage unavailable/);
+  assert.equal(p.started('b'), false);
+});
+
+test('local history counts independent verdicts once, isolates projects and ignores stale evidence', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a', { tokens: 120 });
+  p.brief('b', { status: 'PARTIAL' });
+  p.execute({ tasks: [a, b] }, 2);
+  assert.deepEqual(history(p.work, 'review'), []);
+  const cli = (...args) => spawnSync(process.execPath, [fanout, ...args], { cwd: p.work, encoding: 'utf8' });
+  const result = cli('--record', 'a', 'review', 'pass');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(cli('--record', 'a', 'review', 'pass').status, 64);
+  assert.throws(() => record(p.work, '../bad', 'review', 'pass'), PlanError);
+  assert.throws(() => record(p.work, 'b', 'review', 'pass'), PlanError);
+  record(p.work, 'b', 'review', 'fail');
+  const rows = JSON.parse(cli('--history', 'review').stdout);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.find(r => r.agent === 'codex'), {
+    agent: 'codex', model: null, access: 'read', passed: 1, runs: 1, measured: 1, meanTokens: 120,
+  });
+  assert.equal(rows.find(r => r.agent === 'agy').passed, 0);
+  assert.deepEqual(history(p.work, 'ui'), []);
+  assert.deepEqual(history(project(t).work, 'review'), []);
+  assert.deepEqual(history(p.work, 'review', Date.now() + 31 * 86400000), []);
+  fs.writeFileSync(path.join(p.dir, 'feedback', 'bad.json'), '{');
+  const file = path.join(p.dir, 'runs', 'a', 'meta.json');
+  fs.writeFileSync(file, JSON.stringify({ ...json(file), when: '2026-01-01T00:00:00Z' }));
+  assert.equal(history(p.work, 'review').length, 1);
 });

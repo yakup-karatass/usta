@@ -167,5 +167,7 @@ test('extractTokens reads Codex totals in any locale and agy usage', async () =>
   assert.equal(extractTokens('codex', '', 'no usage here'), null);
   const agy = JSON.stringify({ response: 'STATUS: DONE', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } });
   assert.deepEqual(extractTokens('agy', agy, ''), { input: 10, output: 5, total: 15 });
+  assert.equal(extractTokens('agy', 'progress\r\n' + agy + '\n', '').total, 15);
+  assert.equal(extractTokens('codex', '', 'tokens used: 2\ntokens used\n900').total, 900);
   assert.equal(extractTokens('agy', 'not json', ''), null);
 });

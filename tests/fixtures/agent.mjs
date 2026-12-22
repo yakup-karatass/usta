@@ -8,10 +8,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 async function fanoutTask(args, env) {
   const output = args.includes('-o') ? '-o' : '--settings';
   const run = path.dirname(args[args.indexOf(output) + 1]);
-  const { status = 'DONE', exit = 0, waitFor } = JSON.parse(fs.readFileSync(path.join(run, 'task.md'), 'utf8'));
+  const { status = 'DONE', exit = 0, waitFor, tokens } = JSON.parse(fs.readFileSync(path.join(run, 'task.md'), 'utf8'));
   env.FAKE_ARGV = path.join(run, 'args.json');
   env.FAKE_REPORT = 'STATUS: ' + status;
   env.FAKE_EXIT = String(exit);
+  if (tokens) env.FAKE_STDERR = 'tokens used\n' + tokens;
   const start = Date.now();
   fs.writeFileSync(path.join(run, 'started'), String(start));
   process.on('exit', () => {

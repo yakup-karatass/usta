@@ -237,9 +237,9 @@ test('Markdown and JSON outputs sort by time, compute per-agent totals, tokens, 
   });
 
   // Needs attention
-  assert.deepEqual(data.needsAttention.map((x) => x.id), ['03-late-timeout', '04-quota-hit']);
-  assert.deepEqual(data.needsAttention[0].reasons, ['BLOCKED', 'timed out']);
-  assert.deepEqual(data.needsAttention[1].reasons, ['BLOCKED', 'quota: agy quota exhausted (exit 3).']);
+  assert.deepEqual(data.needsAttention.map((x) => x.id), ['01-mid-review', '03-late-timeout', '04-quota-hit']);
+  assert.deepEqual(data.needsAttention[1].reasons, ['BLOCKED', 'timed out']);
+  assert.deepEqual(data.needsAttention[2].reasons, ['BLOCKED', 'quota: agy quota exhausted (exit 3).']);
 
   // Markdown CLI verification (default format)
   const mdRes = p.cli(['--project', p.projectDir]);
@@ -268,7 +268,7 @@ test('Markdown and JSON outputs sort by time, compute per-agent totals, tokens, 
   assert.match(md, /\| \*\*Total\*\* \| \*\*4\*\* \| \*\*1\*\* \| \*\*1\*\* \| \*\*2\*\* \| \*\*35\.9\*\* \| \*\*15,200\*\* \|/);
 
   // Needs attention & Summaries
-  assert.match(md, /## Needs attention\n\n- \*\*03-late-timeout\*\* \(codex\): BLOCKED, timed out/);
+  assert.match(md, /## Needs attention\n\n- \*\*01-mid-review\*\* \(agy\): PARTIAL – Reviewed backend routes\. Left auth module for follow-up\.\n- \*\*03-late-timeout\*\* \(codex\): BLOCKED, timed out/);
   assert.match(md, /- \*\*04-quota-hit\*\* \(agy\): BLOCKED, quota: agy quota exhausted/);
   assert.match(md, /## Summaries[\s\S]*- \*\*02-earliest-backend\*\* \(DONE\): Built backend API and storage layer\.\n  All 24 tests pass\./);
   assert.match(md, new RegExp(`- \\*\\*04-quota-hit\\*\\* \\(BLOCKED\\): ${EN_DASH}`));

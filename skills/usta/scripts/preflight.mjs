@@ -77,6 +77,12 @@ export function checks({ quick = false, cwd = process.cwd(), home = os.homedir()
     }
   }
 
+  // Either signed-in worker is sufficient. Leave a failure if neither can work.
+  const workers = res.filter(r => r.name === 'codex' || r.name === 'agy');
+  if (workers.some(r => r.level === 'OK')) {
+    for (const worker of workers) if (worker.level === 'FAIL') worker.level = 'WARN';
+  }
+
   const len = path.resolve(cwd).length;
   const longPath = platform === 'win32' && len > 80;
   add(longPath ? 'WARN' : 'OK', 'path', `${len} chars${longPath ? ' -> worktrees/node_modules may exceed MAX_PATH; use a short root like C:\\dev\\<proj>' : ''}`);

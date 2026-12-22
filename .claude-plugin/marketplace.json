@@ -1,11 +1,11 @@
 {
   "name": "usta",
-  "description": "Usta: Claude as orchestrator, Codex and Antigravity as subagents.",
+  "description": "Usta: Claude as lead developer, Codex and Antigravity as subagents.",
   "owner": { "name": "yakup-karatass" },
   "plugins": [
     {
       "name": "usta",
-      "description": "Claude orchestrates OpenAI Codex CLI and Google Antigravity CLI (agy) as subagents with contracts, worktrees, verification and cross-model review.",
+      "description": "Claude builds a feature slice and coordinates OpenAI Codex CLI and Google Antigravity CLI (agy) as subagents with contracts, worktrees, verification and cross-model review.",
       "category": "development",
       "source": "./",
       "homepage": "https://github.com/yakup-karatass/usta",

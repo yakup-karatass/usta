@@ -1,19 +1,24 @@
 # Usta
 
-**Claude plans. Codex and Antigravity build. Claude verifies.**
+**Claude leads, builds and verifies alongside Codex and Antigravity.**
 
-Usta (Turkish for *master craftsman*) is a [Claude Code](https://claude.com/claude-code) skill. Claude becomes the foreman of a small crew: it writes the contract, splits the work, hands each package to [OpenAI Codex CLI](https://github.com/openai/codex) or Google Antigravity CLI (`agy`) in its own git worktree, runs the tests itself, has the *other* model review the code, sends fixes back to the author, and merges only what it has verified.
+Usta (Turkish for *master craftsman*) is a [Claude Code](https://claude.com/claude-code) skill. Claude becomes the foreman of a small crew: it writes the contract, splits the work, implements a concrete part itself, hands each remaining package to [OpenAI Codex CLI](https://github.com/openai/codex) or Google Antigravity CLI (`agy`) in its own git worktree, runs the tests itself, has the *other* model review the code, sends fixes back to the author, and merges only what it has verified.
 
 It runs on your existing ChatGPT and Google subscriptions. No API keys, no MCP bridge, no token reuse, no "yolo" modes.
 
 ```
-you ──▶ Claude (contract, plan, verify, merge)
+you ──▶ Claude (contract, implementation, verification, merge)
           ├─▶ Codex   in .usta/wt/api   (backend + tests)      ─┐
           ├─▶ agy     in .usta/wt/ui    (frontend + tests)     ─┼─▶ cross-review ─▶ fixes ─▶ merge ─▶ e2e
           └─▶ Codex   $imagegen         (icons, hero art)      ─┘
 ```
 
 ## What it does
+
+- **Claude writes code.** For example, Claude implements checkout state and recovery while Codex owns pricing and agy builds the cart view. Another model reviews Claude’s changes.
+- **Evidence for routing.** After checking a result independently, Claude can run `node skills/usta/scripts/fanout.mjs --record api implementation pass` from the project root (adjust the script path and run ID). Use `--history implementation` for 30 days of project-local results. Only explicitly assessed runs count.
+- **Optional spending guard.** Set `"tokenBudget": 25000` at the top of a plan to run workers serially and pause new work when reported usage reaches the threshold or is unknown. One invocation can go over. This excludes Claude’s own usage. Omit it for parallelism.
+- **Complete handoffs.** Only a successful exit with `DONE` releases dependents. Partial results wait for Claude to resolve them.
 
 - **Contract first.** Claude commits the shared API, types and every number two agents must agree on before any parallel work starts.
 - **Isolated parallel work.** Each write task gets its own worktree and branch (`usta/<id>`). `fanout.mjs` schedules a dependency graph with a parallelism cap and refuses plans where two writers could touch one tree.

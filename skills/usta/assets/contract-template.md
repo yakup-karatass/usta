@@ -13,6 +13,7 @@ Keep write scopes disjoint so parallel worktrees merge cleanly.
 | Shared contract & types | `CONTRACT.md`, `packages/shared/**` | Claude (read-only for agents) | Committed before fanout |
 | Backend / API / core | `apps/api/**` | `01-api` | Must pass unit tests |
 | Frontend / UI | `apps/web/**` | `02-web` | Uses shared types + API spec |
+| Product behavior | `apps/shell/**` | Claude | Implements failure recovery and tests the retry path |
 | E2E & integration | `tests/e2e/**` | Claude | Runs after merge |
 
 ## 3. Shared types

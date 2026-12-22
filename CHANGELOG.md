@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0
+
+- Claude owns an implementation slice, with explicit handoffs, independent review and visual checks.
+- Fanout uses successful DONE dependencies, optional per-plan token budgeting and local verified outcomes by task category. PARTIAL now stops downstream work and makes the plan exit 2.
+- Hardened CLI discovery, worktree identity, writer isolation and dependency scheduling on Windows, macOS and Linux.
+
 ## 2.2.0
 
 - Self-improvement loop: `references/self-improve.md` decides when a reported problem is an Usta update (caused by the skill, reproducible, general, not covered) and how to ship it: a tested change in a maintainer clone, or a lesson in `~/.usta/lessons.md` plus an upstream issue or pull request with the user's consent.
