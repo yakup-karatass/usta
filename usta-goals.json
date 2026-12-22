@@ -1,0 +1,16 @@
+{
+  "base": "b4ec812d0dc957b3752712b527d42e73e5c86653",
+  "requirements": [
+    {
+      "id": "total",
+      "goal": "Orders of 100 or more get 10% off",
+      "owner": "claude",
+      "command": [
+        "node",
+        "--test",
+        "test/total.test.mjs"
+      ],
+      "required": []
+    }
+  ]
+}
