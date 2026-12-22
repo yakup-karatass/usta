@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "commit": "d88264b0bb9cdea4606366ad877d782f2141b940",
+  "goalsHash": "1d3730be2876062829e072cf3a99bde8d200ee8bd34c2969eaa535a3a4766be9",
+  "requirements": [
+    {
+      "id": "total",
+      "owner": "claude",
+      "risk": "normal",
+      "command": [
+        "node",
+        "--test",
+        "test/total.test.mjs"
+      ],
+      "exit": 0
+    }
+  ]
+}
