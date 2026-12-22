@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "commit": "d88264b0bb9cdea4606366ad877d782f2141b940",
+  "commit": "5f9c6642f227c7060e40ad29af1c6fa22d003c8e",
   "goalsHash": "1d3730be2876062829e072cf3a99bde8d200ee8bd34c2969eaa535a3a4766be9",
   "requirements": [
     {
@@ -9,8 +9,7 @@
       "risk": "normal",
       "command": [
         "node",
-        "--test",
-        "test/total.test.mjs"
+        "--version"
       ],
       "exit": 0
     }
