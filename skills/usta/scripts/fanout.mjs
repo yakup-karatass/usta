@@ -135,6 +135,14 @@ export function toWaves(tasks) {
   return waves;
 }
 
+// Git for Windows expands 8.3 path components that Node may preserve.
+function sameDirectory(a, b) {
+  const left = fs.statSync(a, { bigint: true });
+  const right = fs.statSync(b, { bigint: true });
+  if (left.ino && right.ino) return left.dev === right.dev && left.ino === right.ino;
+  return path.relative(fs.realpathSync.native(a), fs.realpathSync.native(b)) === '';
+}
+
 function ensureWorktree(project, id) {
   const rel = path.join('.usta', 'wt', id);
   const abs = path.join(project, rel);
@@ -144,7 +152,7 @@ function ensureWorktree(project, id) {
     const base = probe(project, '--path-format=absolute', '--git-common-dir');
     const [common, root, branch] = (current.stdout || '').trim().split(/\r?\n/);
     if (current.status !== 0 || base.status !== 0 || branch !== `usta/${id}` ||
-        fs.realpathSync(common) !== fs.realpathSync(base.stdout.trim()) || fs.realpathSync(root) !== fs.realpathSync(abs)) {
+        !sameDirectory(common, base.stdout.trim()) || !sameDirectory(root, abs)) {
       throw new Error(`expected project worktree on usta/${id} at ${abs}`);
     }
     return abs;
