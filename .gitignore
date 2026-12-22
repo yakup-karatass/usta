@@ -1,0 +1,4 @@
+.usta/
+node_modules/
+.agents/
+.claude/
