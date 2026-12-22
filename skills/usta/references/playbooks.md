@@ -8,6 +8,10 @@ Start with the user's references, real content and the project's existing compon
 
 Have one owner build the visual system. Claude implements a distinct interaction such as preserving input after a failed save. Check the rendered flow at a narrow and a wide viewport with long localized text, empty/loading/error states, focus order and keyboard input. Compare screenshots against the reference or stated intent, fix the largest mismatch and recheck. If rendering is unavailable, state exactly which visual checks remain. Avoid a second full implementation just to compare styles.
 
+### Optional local browser check
+
+Run `node <skill>/scripts/ui-check.mjs http://127.0.0.1:3000/cart "#checkout"` from a trusted project that already has Playwright and Chromium. Add `--chrome` for installed Chrome. Use a local fixture with synthetic data. Screenshots stay under `.usta/ui/`. The two viewports (390×844, 1440×900) check horizontal overflow, missing image alt attributes, page errors and optional primary control actionability without clicking it. Other origins are blocked by the route handler, so fonts and APIs on other ports can affect the result. This is a diagnostic, not a network sandbox. Exit 2 means findings or incomplete coverage. Inspect both captures and test the actual action separately. Never send private captures to another provider without authorization.
+
 ## Web app
 1. **Contract**: Claude writes and commits `CONTRACT.md` (routes, error codes, shared types, ports, validation limits) and minimal scaffold.
 2. **Parallel build**: Split API/backend and UI/frontend into separate worktrees (`worktree: true`). Claude implements the app shell and retry behavior in separate paths. Assign the API and UI by demonstrated strengths. Tell each brief to install deps first (`npm.cmd install` on Windows) because fresh worktrees have no `node_modules`.
@@ -86,6 +90,24 @@ Use `node <skill>/scripts/fanout.mjs --plan .usta/plan.json` to run multiple bri
 - `"worktree": true` creates `.usta/wt/<id>` on branch `usta/<id>` from `HEAD`. Never share a tree between two parallel write tasks.
 - A task whose dependency did not exit successfully with `DONE` is `SKIPPED`. If an agent hits quota/auth (exit 3), no further tasks start on that agent.
 - Summary JSON is written to `.usta/fanout-<timestamp>.json`.
+
+## Verified handoffs and recovery
+
+Use `outputs` on a clean isolated writer with an exact list of Git-visible changes, including its tests. Names are worktree-relative with forward slashes. Files must be nonempty regular files up to 16 MiB each. Deletions, extra files, ignored outputs, links, missing Git evidence and commits are unsupported. Use an ordinary worktree plus manual inspection for migrations or open-ended edits. Ignored files are outside Git scope checks. Treat the checkout as untrusted.
+
+A read-only task with `"from":"api"` implicitly depends on api, must use a different CLI, and runs in the producer's tree. Usta compares file contents and base revision before and after review. Do not merge, modify or remove that tree between steps. This verifies file identity only. Run the acceptance tests in a suitable environment and check review findings before integration.
+
+On interruption, first confirm there are no running writers. A `running.json` in the run directory marks an active or interrupted attempt. Check the recorded PID and descendants. If still uncertain, leave the tree alone. After confirming termination, preserve the logs and move the stale marker aside before attempting a resume. Inspect the diff and `.usta/runs/<id>/delivery.json`. To preserve independently completed outputs, keep the exact task and brief, remove unrelated completed tasks and give pending attempts fresh IDs. Run `node <skill>/scripts/fanout.mjs --plan .usta/plan.json --reuse api,ui --dry-run`, then omit `--dry-run`. A mismatch stops the invocation before dispatch. Reuse is local to the checkout, for independent producers only. Any unlisted task is eligible to run again. Previous usage stays in the old report. Never rely on receipts supplied by someone else.
+
+If a worker stalls, capture the smallest reproducer, check its session ID and read the first relevant failure. Fix setup locally. Resume a known session with only the changed instructions if safe. For quota, stop that provider, inspect partial edits, then let Claude or another available provider own a fresh isolated task. Never start a second writer while the first might still be running.
+
+## Choosing a team
+
+`preflight.mjs --route implementation --units 3 --json` returns an advisory team without invoking paid model turns. Count independent units including the lead. A small edit stays with Claude. For reviews pass `--route review --author codex` (or agy/claude). The recommendation excludes the author, unavailable workers and agy with a low quota warning. Confirm candidate slugs separately. A supplied pair of model names uses at least three independent local verdicts per model over the last 30 days, matched on category and access. Rank by (passes + 1) / (attempts + 2), using mean reported tokens only on ties with complete measurements. Token accounting differs by provider. Sparse data falls back to the task default. No history may override user instructions.
+
+## Simplicity check
+
+For a substantial change, map each new file and dependency to an acceptance case. Inspect imports, project conventions and the existing dependency graph before adding a library. Ask whether removing a layer would preserve behavior, error handling, tests and readability. Remove dead branches and unused exports introduced in this task. Confirm with the same tests. Retain necessary accessibility, validation and recovery code regardless of line count.
 
 ## Cost discipline
 - Default effort to `medium`; use `high`/`xhigh` for complex modules, cross-reviews, or retries.

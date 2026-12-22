@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
-  buildArgs, DEFAULT_ALLOW, detectQuota, extractSessionId, normaliseAgy, parseArgs,
+  buildArgs, parseStatus, DEFAULT_ALLOW, detectQuota, extractSessionId, normaliseAgy, parseArgs,
   resolveAgent, summarise, UsageError,
 } from '../skills/usta/scripts/delegate.mjs';
 
@@ -75,7 +75,13 @@ test('agy write mode supports default, custom and disabled command grants', () =
     const extra = allowCommands ? ['command(regex:' + allowCommands + ')'] : [];
     assert.deepEqual(settings.permissions.allow, [...grants, ...extra]);
     if (allowCommands) assert.ok(args[1].includes(allowCommands));
-    else assert.doesNotMatch(args[1], /regex/);
+    else {
+      assert.doesNotMatch(args[1], /regex/);
+      assert.match(args[1], /No shell commands/);
+      const retry = buildArgs({ ...opts, allowCommands, resume: 'session1', message: 'fix' }, paths);
+      assert.match(retry.args[1], /No shell commands/);
+      assert.deepEqual(retry.settings.permissions.allow, grants);
+    }
   }
   // Translate RE2's inline dot-all flag to its JavaScript equivalent.
   assert.ok(DEFAULT_ALLOW.startsWith('(?s)'));
@@ -170,4 +176,10 @@ test('extractTokens reads Codex totals in any locale and agy usage', async () =>
   assert.equal(extractTokens('agy', 'progress\r\n' + agy + '\n', '').total, 15);
   assert.equal(extractTokens('codex', '', 'tokens used: 2\ntokens used\n900').total, 900);
   assert.equal(extractTokens('agy', 'not json', ''), null);
+});
+
+test('a negated or unfilled status is not a successful handoff', () => {
+  for (const value of ['NOT DONE', 'not yet completed', 'TASK not fully complete', 'DONE | PARTIAL | BLOCKED', 'DONE/BLOCKED']) {
+    assert.equal(parseStatus('STATUS: ' + value), 'UNKNOWN', value);
+  }
 });

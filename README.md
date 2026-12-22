@@ -15,6 +15,9 @@ you ──▶ Claude (contract, implementation, verification, merge)
 
 ## What it does
 
+- **Right-size the team.** Ask Usta for a recommendation based on independent units, available workers and comparable local outcomes. A single cohesive edit stays with Claude.
+- **Check the handoff.** Declare exact `outputs` in an isolated worktree. A read-only reviewer with `from` sees the same verified files. Use `--reuse` to retain intact, independent deliveries after an interruption.
+
 - **Claude writes code.** For example, Claude implements checkout state and recovery while Codex owns pricing and agy builds the cart view. Another model reviews Claude’s changes.
 - **Evidence for routing.** After checking a result independently, Claude can run `node skills/usta/scripts/fanout.mjs --record api implementation pass` from the project root (adjust the script path and run ID). Use `--history implementation` for 30 days of project-local results. Only explicitly assessed runs count.
 - **Optional spending guard.** Set `"tokenBudget": 25000` at the top of a plan to run workers serially and pause new work when reported usage reaches the threshold or is unknown. One invocation can go over. This excludes Claude’s own usage. Omit it for parallelism.
@@ -61,10 +64,11 @@ Just ask Claude for something big, or say *usta*:
 
 > Build an event board: Express + SQLite API and a React frontend, with tests. Use usta.
 
-Claude writes `CONTRACT.md`, one brief per package under `.usta/runs/<id>/task.md`, then runs them:
+For a split, Claude writes `CONTRACT.md` and one brief per delegated package under `.usta/runs/<id>/task.md`. The following commands show the main steps. Replace `<skill>` with the path to the Usta skill folder. The route is advisory and does not start workers.
 
 ```
-node <skill>/scripts/delegate.mjs --agent codex --run-dir .usta/runs/api --work-dir .usta/wt/api --access write --effort high
+node <skill>/scripts/preflight.mjs --route implementation --units 3 --json
+node <skill>/scripts/fanout.mjs  --plan .usta/plan.json --dry-run
 node <skill>/scripts/fanout.mjs  --plan .usta/plan.json
 node <skill>/scripts/report.mjs  --format html --out .usta/report.html
 ```
@@ -74,9 +78,29 @@ node <skill>/scripts/report.mjs  --format html --out .usta/report.html
 | `preflight.mjs` | Environment check; `--json` for machines |
 | `delegate.mjs` | Run one task on Codex or agy; writes `report.md`, logs, `diff-stat.txt`, `meta.json` |
 | `fanout.mjs` | Run a dependency graph of tasks in parallel worktrees |
-| `report.mjs` | Table of all runs: agent, model, status, minutes, files changed (md/json/html) |
+| `report.mjs` | Markdown, JSON or HTML reports. `--compact <log-file>` prints up to 15 selected lines with line numbers |
+| `ui-check.mjs` | Optional local screenshots and layout checks using the project's existing Playwright |
 
 Exit codes: `0` done, `2` blocked, `3` quota/auth, `64` usage, `124` timeout.
+
+### Checked handoff example
+
+Create `.usta/runs/api/task.md` and `.usta/runs/review/task.md`, then save this plan as `.usta/plan.json` in a Git repository with a committed baseline.
+
+```json
+{
+  "tasks": [
+    { "id": "api", "agent": "codex", "access": "write", "worktree": true, "outputs": ["src/api.js"] },
+    { "id": "review", "agent": "agy", "from": "api" }
+  ]
+}
+```
+
+The worker must change exactly the declared files. Review runs in the producer's checkout. The host must still run the acceptance tests. For recovery, inspect the original run and any live processes, then preview `--reuse api --dry-run`. Only named producers are retained. See [delivery limits and recovery](skills/usta/references/playbooks.md#verified-handoffs-and-recovery).
+
+## Evaluations
+
+[Reproduce the booking pilot and browser checks](evals/README.md). In our first small paired trial Claude alone passed 55/55 checks on its first attempt. The team passed 55/55 after a blocked worker was resumed. Claude alone was faster. This is why the suggested team size depends on the work.
 
 ## Proven on
 

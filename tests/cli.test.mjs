@@ -429,3 +429,25 @@ test(treeDenied
     }
   }
 });
+
+test('an active or interrupted run cannot be overwritten by a second invocation', t => {
+  const p = project(t);
+  const marker = p.artifact('running.json');
+  fs.writeFileSync(marker, '{"pid": 1234}');
+  fs.writeFileSync(p.artifact('report.md'), 'previous attempt');
+  const r = p.invoke('codex');
+  assert.equal(r.status, 64);
+  assert.match(r.stderr, /already started/);
+  assert.equal(read(marker), '{"pid": 1234}');
+  assert.equal(read(p.artifact('report.md')), 'previous attempt');
+  assert.equal(fs.existsSync(p.artifact('stdout.log')), false);
+  assert.equal(p.invoke('codex', ['--dry-run']).status, 0);
+});
+
+test('normal and failed attempts release their own run marker', t => {
+  const p = project(t);
+  for (const code of [0, 7]) {
+    assert.equal(p.invoke('codex', [], { FAKE_EXIT: String(code) }).status, code);
+    assert.equal(fs.existsSync(p.artifact('running.json')), false);
+  }
+});

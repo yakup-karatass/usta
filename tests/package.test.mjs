@@ -53,3 +53,11 @@ test('trigger eval set is well formed and balanced', () => {
   assert.equal(yes + no, evals.cases.length);
   assert.ok(yes >= 6 && no >= 6, `${yes} positive, ${no} negative`);
 });
+
+test('visual probe only accepts local HTTP servers without embedded credentials', async () => {
+  const { localPage } = await import('../skills/usta/scripts/ui-check.mjs');
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) assert.equal(localPage('http://' + host + ':4321/cart').port, '4321');
+  for (const url of ['https://example.org', 'file:///tmp/test.html', 'http://user:pass@localhost', 'https://localhost.example.org']) {
+    assert.throws(() => localPage(url));
+  }
+});

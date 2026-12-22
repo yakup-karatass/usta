@@ -20,11 +20,11 @@
 2. <tests that must pass: exact command>
 3. <style/convention to follow>
 - Never narrow or change a contract rule to make a test pass; report the conflict instead.
-- Fresh worktrees have no dependencies: install first (`npm.cmd ci` on Windows, `npm ci` elsewhere).
+- Follow the existing project setup only if dependencies are needed. Identify any new dependency and its concrete purpose.
 
 ## Steps you may take
 - Read code, run: <test/lint/build commands>.
-- If something is ambiguous, choose the simplest option and note it in the report. Do not ask questions.
+- Stop on conflicting contract requirements. For reversible details, choose the simplest existing pattern. Send a short delta with file and line references instead of pasting full logs.
 
 ## Final report (your last message, aim for 12 lines, preserve essential evidence, max 40 lines, exactly this shape)
 STATUS: DONE | PARTIAL | BLOCKED   (first line, exactly one of these words)

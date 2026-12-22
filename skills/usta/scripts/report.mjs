@@ -5,6 +5,7 @@
 //   node report.mjs [--project <dir>] [--runs <glob-like dir, default <project>/.usta/runs>]
 //        [--format md|json|html] [--out <file>] [--since <ISO date>]
 
+import { stripVTControlCharacters } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -330,6 +331,10 @@ export function loadRuns({ project = process.cwd(), runs = '', since = '', warn 
     const id = rel && !rel.startsWith('..') ? rel : path.basename(runDir);
     const metaPath = path.join(runDir, 'meta.json');
 
+    if (fs.existsSync(path.join(runDir, 'running.json'))) {
+      warn(`warning: skipping ${id}: active or interrupted run`);
+      continue;
+    }
     let rawMeta;
     try {
       const content = fs.readFileSync(metaPath, 'utf8');
@@ -929,10 +934,53 @@ export function runReport(options, { warn = defaultWarn } = {}) {
   return { report, output };
 }
 
-const HELP = `usage: node report.mjs [--project <dir>] [--runs <glob-like dir, default <project>/.usta/runs>]
+// Produce a bounded, line-addressable excerpt. Keep only an error sample and
+// the tail, even when the input is a single huge JSON line.
+export async function compactLog(file) {
+  if (!fs.statSync(file).isFile()) throw new UsageError('expected a regular log file');
+  const errors = new Map(), tail = [], short = [];
+  let number = 0, pending = '', clipped = false, following = false;
+  const consume = () => {
+    number++;
+    const text = stripVTControlCharacters(pending).replace(/[\x00-\x1f\x7f]/g, ' ').trim()
+      .replace(/\b(Bearer\s+|(?:token|password|api[_-]?key|secret)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]');
+    const chars = [...text];
+    const line = chars.slice(0, 220).join('') + (clipped || chars.length > 220 ? '…' : '');
+    pending = '';
+    clipped = false;
+    if (!line) return;
+    if (number <= 15) short.push([line, number]);
+    const passed = /^(?:✔|✓|ok\s+\d+\b|PASS\s)/i.test(line);
+    const diagnostic = !passed && /\b(?:not ok|fail(?:ed|ure|ures)?|fatal|panic|exception|error|expected|actual|traceback|assertionerror|timeout|denied|ENOENT|EACCES)\b|[✗✖]|错误|エラー|hata\b/i.test(line);
+    if ((diagnostic || (following && !passed)) && errors.size < 7 && !errors.has(line)) errors.set(line, number);
+    following = diagnostic;
+    tail.push([line, number]);
+    if (tail.length > 8) tail.shift();
+  };
+  for await (const chunk of fs.createReadStream(file, { encoding: 'utf8' })) {
+    const parts = chunk.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i) consume();
+      if (parts[i].length > 2048 - pending.length) clipped = true;
+      pending += parts[i].slice(0, 2048 - pending.length);
+    }
+  }
+  if (pending) consume();
+  const lines = new Map(number <= 15 ? short : [...tail, ...errors]);
+  const excerpt = [...lines].sort((a, b) => a[1] - b[1]).map(([line, n]) => `${n} | ${line}`);
+  return [`Log excerpt: ${lines.size} of ${number} lines. Verify exit code separately.`, ...excerpt].join('\n') + '\n';
+}
+
+const HELP = `usage: node report.mjs --compact <log-file>
+       node report.mjs [--project <dir>] [--runs <glob-like dir, default <project>/.usta/runs>]
        [--format md|json|html] [--out <file>] [--since <ISO date>]`;
 
-function main() {
+async function main() {
+  if (process.argv[2] === '--compact') {
+    if (process.argv.length !== 4) throw new UsageError(HELP);
+    process.stdout.write(await compactLog(process.argv[3]));
+    return;
+  }
   let o;
   try {
     o = parseArgs(process.argv.slice(2));
@@ -959,4 +1007,7 @@ function main() {
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) main();
+if (isMain) main().catch(e => {
+  console.error(e.message);
+  process.exitCode = e instanceof UsageError ? 64 : 1;
+});

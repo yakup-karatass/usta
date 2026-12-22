@@ -8,6 +8,7 @@ Resolve triaged review findings on your branch without breaking the contract or 
 - Contract file, allowed paths, and exact test/build commands.
 
 ## Rules
+- Reproduce the symptom first. Name the earliest incorrect state and check one explanation at a time. Separate setup, auth, quota and missing input from code defects. Send the failing command and a small excerpt if blocked.
 - Address every finding in order. Stay inside allowed paths.
 - Add a regression test for every accepted `HIGH` or `MEDIUM` finding that reproduces the bug and passes after the fix.
 - You may reject a finding if it is wrong, out of scope, or violates the contract; state a concrete technical reason with file/line evidence.

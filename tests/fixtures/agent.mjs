@@ -8,7 +8,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 async function fanoutTask(args, env) {
   const output = args.includes('-o') ? '-o' : '--settings';
   const run = path.dirname(args[args.indexOf(output) + 1]);
-  const { status = 'DONE', exit = 0, waitFor, tokens } = JSON.parse(fs.readFileSync(path.join(run, 'task.md'), 'utf8'));
+  const { status = 'DONE', exit = 0, waitFor, tokens, files, expectFile } = JSON.parse(fs.readFileSync(path.join(run, 'task.md'), 'utf8'));
+  for (const [name, text] of Object.entries(files || {})) {
+    fs.mkdirSync(path.dirname(name), { recursive: true });
+    fs.writeFileSync(name, text);
+  }
+  if (expectFile && fs.readFileSync(expectFile[0], 'utf8') !== expectFile[1]) throw new Error('unexpected input');
   env.FAKE_ARGV = path.join(run, 'args.json');
   env.FAKE_REPORT = 'STATUS: ' + status;
   env.FAKE_EXIT = String(exit);

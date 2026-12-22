@@ -5,3 +5,4 @@ import './fanout.test.mjs';
 import './preflight.test.mjs';
 import './report.test.mjs';
 import './package.test.mjs';
+import './routing.test.mjs';

@@ -197,3 +197,19 @@ test('preflight keeps a healthy agy available when Codex is missing', t => {
   p.env.USTA_AGY_BIN = p.missing;
   assert.equal(p.cli(1).codex.level, 'FAIL');
 });
+
+test('route preflight uses logged-in workers and never spawns delegation', t => {
+  const p = project(t);
+  const run = (...flags) => spawnSync(process.execPath, [preflight, '--json', '--route', ...flags], {
+    cwd: p.home, env: p.env, timeout: 10000, encoding: 'utf8', windowsHide: true,
+  });
+  const first = run('ui', '--units', '3');
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout).route.workers.map(r => r.agent), ['agy', 'codex']);
+  p.env.FAKE_LOGIN_EXIT = '1';
+  const second = run('implementation', '--units', '3');
+  assert.deepEqual(JSON.parse(second.stdout).route.workers.map(r => r.agent), ['agy']);
+  assert.equal(run('review').status, 64);
+  assert.equal(run('implementation', '--quick').status, 64);
+  assert.equal(fs.existsSync(path.join(p.home, '.usta', 'runs')), false);
+});

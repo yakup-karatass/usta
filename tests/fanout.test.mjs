@@ -304,3 +304,114 @@ test('local history counts independent verdicts once, isolates projects and igno
   fs.writeFileSync(file, JSON.stringify({ ...json(file), when: '2026-01-01T00:00:00Z' }));
   assert.equal(history(p.work, 'review').length, 1);
 });
+
+const build = { ...a, access: 'write', worktree: true, outputs: ['api example.txt'] };
+const inspect = { ...b, from: 'a' };
+
+test('review runs in the exact producer tree and sees its validated file, even in reverse plan order', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a', { files: { 'api example.txt': 'v1' } });
+  p.brief('b', { expectFile: ['api example.txt', 'v1'] });
+  const [review, source] = p.execute({ tasks: [inspect, build] }, 0);
+  assert.equal(review.status, 'DONE');
+  assert.equal(source.workDir, review.workDir);
+  assert.equal(p.timing('a').cwd, p.timing('b').cwd);
+  assert.ok(p.timing('b').start >= p.timing('a').end);
+  assert.equal(source.delivery.files.length, 1);
+  assert.equal(source.delivery.files[0].name, 'api example.txt');
+  assert.match(source.delivery.files[0].digest, /^[a-f0-9]{64}$/);
+});
+
+for (const [name, files, expected] of [
+  ['missing output', {}, /missing/i],
+  ['extra edit', { 'api example.txt': 'v1', 'tracked.txt': 'bad' }, /undeclared/i],
+  ['empty output', { 'api example.txt': '' }, /empty/i],
+]) {
+  test('delivery blocks ' + name + ' despite a DONE report', t => {
+    const p = project(t);
+    p.init();
+    p.brief('a', { files });
+    p.brief('b');
+    const [source, next] = p.execute({ tasks: [build, inspect] }, 2);
+    assert.equal(source.status, 'FAILED');
+    assert.match(source.error, expected);
+    assert.equal(next.status, 'SKIPPED');
+    assert.equal(p.started('b'), false);
+    assert.throws(() => record(p.work, 'a', 'implementation', 'pass'), PlanError);
+    assert.equal(fs.readFileSync(path.join(p.work, 'tracked.txt'), 'utf8').trim(), 'original');
+  });
+}
+
+test('review cannot silently change its input', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a', { files: { 'api example.txt': 'v1' } });
+  p.brief('b', { files: { 'api example.txt': 'v2' } });
+  const [, review] = p.execute({ tasks: [build, inspect] }, 2);
+  assert.equal(review.status, 'FAILED');
+  assert.match(review.error, /changed/i);
+});
+
+test('reject unsafe or ambiguous output and review declarations before dispatch', () => {
+  for (const outputs of [[], ['../x'], ['a/../../x'], ['/file'], ['a\\b'], ['a//b'], ['C:foo'], ['.git/config'], ['.usta/a'], ['a', 'a'], [false]]) {
+    assert.throws(() => validatePlan({ tasks: [{ ...build, outputs }] }), PlanError);
+  }
+  for (const bad of [{ ...inspect, access: 'write' }, { ...inspect, workDir: '.' }, { ...inspect, from: 'other' },
+    { ...inspect, agent: 'codex' }, { ...inspect, worktree: true }]) {
+    assert.throws(() => validatePlan({ tasks: [build, bad] }), PlanError);
+  }
+  assert.throws(() => validatePlan({ tasks: [a, inspect] }), PlanError);
+  assert.throws(() => validatePlan({ tasks: [{ ...build, worktree: false }] }), PlanError);
+});
+
+test('reuse accepts only an explicitly named intact delivery, charges no previous tokens and runs a new reviewer', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a', { files: { 'api example.txt': 'v1' }, tokens: 400 });
+  p.invoke({ tasks: [build] }, 0);
+  const timing = p.timing('a');
+  p.brief('b', { expectFile: ['api example.txt', 'v1'] });
+  const plan = { tokenBudget: 10, tasks: [build, inspect] };
+  const out = JSON.parse(p.invoke(plan, 0, '--reuse', 'a', '--json').stdout);
+  assert.equal(out.results[0].reused, true);
+  assert.equal(out.results[1].status, 'DONE');
+  assert.deepEqual(p.timing('a'), timing);
+  assert.equal(out.budget.reported, 0);
+  assert.ok(p.started('b'));
+});
+
+test('reuse refuses stale evidence before any task starts', t => {
+  const p = project(t);
+  const git = p.init();
+  const data = { files: { 'api example.txt': 'v1' } };
+  p.brief('a', data);
+  p.brief('b');
+  const plan = { tasks: [inspect, build] };
+  p.invoke({ tasks: [build] }, 0);
+  const refuse = (reason, value = plan) => {
+    const result = p.invoke(value, 64, '--reuse', 'a');
+    assert.match(result.stderr, reason);
+    assert.equal(p.started('b'), false);
+  };
+  refuse(/task or brief/, { tasks: [inspect, { ...build, model: 'other' }] });
+  p.brief('a', { changed: true });
+  refuse(/task or brief/);
+  p.brief('a', data);
+  const file = path.join(p.dir, 'wt', 'a', 'api example.txt');
+  fs.writeFileSync(file, 'v2');
+  refuse(/changed/);
+  fs.writeFileSync(file, 'v1');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'new base');
+  refuse(/HEAD/);
+});
+
+test('reuse never silently starts a missing or unverified worker', t => {
+  const p = project(t);
+  p.init();
+  p.brief('a');
+  for (const flags of [['--reuse'], ['--reuse', 'unknown'], ['--reuse', 'a'], ['--reuse', 'a,a']]) {
+    p.invoke({ tasks: [build] }, 64, ...flags);
+    assert.equal(p.started('a'), false);
+  }
+});

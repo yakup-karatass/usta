@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.0
+
+- Preflight recommends a team from independent units, available tools, reviewer independence, quota signals and comparable local outcomes.
+- Optional exact-file deliveries, same-tree review and explicit reuse of intact producers. Active run markers prevent accidental duplicate attempts.
+- Bounded log excerpts, optional Playwright diagnostics and a reproducible booking evaluation. Clarified shell-free agy briefs after a live denial.
+- Updated role guidance for concrete bug reproduction, dependency justification and scope review.
+
 ## 2.3.0
 
 - Claude owns an implementation slice, with explicit handoffs, independent review and visual checks.

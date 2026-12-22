@@ -24,14 +24,16 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { beginDelivery, delivery, reuseDelivery, saveDelivery, taskDigest, validateDelivery, verifyDelivery } from './delivery.mjs';
+import { PlanError, record, history } from './routing.mjs';
 import { parseArgs } from './delegate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DELEGATE = path.join(HERE, 'delegate.mjs');
 const TASK_KEYS = new Set(['id', 'agent', 'access', 'model', 'effort', 'timeoutMin', 'workDir', 'worktree', 'dependsOn',
-  'allowCommands', 'allowUrls', 'noSandbox', 'resume', 'message']);
+  'allowCommands', 'allowUrls', 'noSandbox', 'resume', 'message', 'outputs', 'from']);
 
-export class PlanError extends Error {}
+export { PlanError, record, history };
 
 export function loadPlan(planPath) {
   let raw;
@@ -84,15 +86,18 @@ export function validatePlan(raw, project = process.cwd()) {
     return task;
   });
   const byId = new Map(tasks.map(t => [t.id, t]));
+  for (const task of tasks) validateDelivery(task, byId, PlanError);
   for (const t of tasks) for (const d of t.dependsOn) if (!byId.has(d)) throw new PlanError(`${t.id}: unknown dependency "${d}"`);
   const waves = toWaves(tasks);
   const maxParallel = parallelLimit(raw.maxParallel ?? 3, '"maxParallel"');
   // Greedy scheduling can overlap waves. Writers to a tree must form a
   // dependency chain, possibly through intervening read-only tasks.
   const lastWriter = new Map();
+  const reserved = new Set(tasks.filter(t => t.outputs).map(t => path.resolve(project, '.usta', 'wt', t.id)));
   for (const t of waves.flat()) {
     if (t.access !== 'write') continue;
     const dir = path.resolve(project, t.worktree ? path.join('.usta', 'wt', t.id) : t.workDir || '.');
+    if (!t.outputs && reserved.has(dir)) throw new PlanError('delivery worktrees are reserved for their producer');
     // Resolve aliases (including junctions and case-insensitive volumes) by physical identity.
     const stat = fs.statSync(dir, { bigint: true, throwIfNoEntry: false });
     const tree = stat?.ino ? `${stat.dev}:${stat.ino}` : process.platform === 'linux' ? dir : dir.toLowerCase();
@@ -147,7 +152,7 @@ function sameDirectory(a, b) {
   return path.relative(fs.realpathSync.native(a), fs.realpathSync.native(b)) === '';
 }
 
-function ensureWorktree(project, id) {
+function ensureWorktree(project, id, existingOnly = false) {
   const rel = path.join('.usta', 'wt', id);
   const abs = path.join(project, rel);
   if (fs.existsSync(abs)) {
@@ -161,6 +166,7 @@ function ensureWorktree(project, id) {
     }
     return abs;
   }
+  if (existingOnly) throw new Error(`missing worktree for ${id}`);
   const r = spawnSync('git', ['worktree', 'add', rel, '-b', `usta/${id}`], { cwd: project, encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`git worktree add failed for ${id}: ${(r.stderr || '').trim()}`);
   return abs;
@@ -176,10 +182,19 @@ function delegateArgs(project, t, workDir) {
   return a;
 }
 
-function runOne(project, t, onLine) {
+function runOne(project, t, onLine, source) {
   return new Promise((resolve) => {
-    let workDir;
-    try { workDir = t.worktree ? ensureWorktree(project, t.id) : path.resolve(project, t.workDir || '.'); }
+    let workDir, base, fingerprint;
+    const verifySource = () => verifyDelivery(workDir, source.delivery.files.map(f => f.name), source.delivery);
+    try {
+      workDir = source ? source.workDir : t.worktree ? ensureWorktree(project, t.id) : path.resolve(project, t.workDir || '.');
+      if (source) verifySource();
+      if (t.outputs) {
+        if (fs.existsSync(path.join(project, '.usta', 'runs', t.id, 'delivery.json'))) throw new Error('prior delivery exists, use --reuse or a new id');
+        base = beginDelivery(workDir);
+        fingerprint = taskDigest(project, t);
+      }
+    }
     catch (e) { resolve({ id: t.id, agent: t.agent, status: 'FAILED', code: 1, error: e.message }); return; }
     const child = spawn(process.execPath, delegateArgs(project, t, workDir), { cwd: project, windowsHide: true });
     let out = '';
@@ -193,19 +208,51 @@ function runOne(project, t, onLine) {
       let r;
       try { r = JSON.parse(out); } catch { r = { status: 'FAILED', error: (err || out).trim().split('\n').slice(-3).join(' | ') }; }
       const res = { id: t.id, agent: t.agent, workDir, ...r, code };
-      onLine(`[${new Date().toISOString().slice(11, 19)}] done ${t.id} (${t.agent}) ${res.status} code=${code} ${res.minutes ?? '?'} min`);
+      if ((source || t.outputs) && code === 0 && r.status === 'DONE') {
+        try {
+          if (!r.gitChecked) throw new Error('missing Git snapshot');
+          if (source) {
+            if (r.changed !== 0) throw new Error('read-only worker changed files');
+            verifySource();
+          } else {
+            res.delivery = delivery(workDir, t.outputs, base);
+            saveDelivery(project, t, res, fingerprint);
+          }
+        } catch (e) {
+          Object.assign(res, { code: 2, status: 'FAILED', error: e.message });
+          const meta = path.join(project, '.usta', 'runs', t.id, 'meta.json');
+          try {
+            const data = JSON.parse(fs.readFileSync(meta, 'utf8'));
+            fs.writeFileSync(meta, JSON.stringify({ ...data, code: 2, status: 'BLOCKED', deliveryError: e.message }, null, 2));
+          } catch { /* the fanout result remains authoritative */ }
+        }
+      }
+      onLine(`[${new Date().toISOString().slice(11, 19)}] done ${t.id} (${t.agent}) ${res.status} code=${res.code} ${res.minutes ?? '?'} min`);
       resolve(res);
     });
   });
 }
 
-export async function runPlan(plan, { project, maxParallel, onLine = console.error } = {}) {
+function restore(plan, project, reuse) {
+  const restored = new Map();
+  for (const id of reuse) {
+    const t = plan.tasks.find(task => task.id === id);
+    if (restored.has(id) || !t?.outputs || t.dependsOn.length) {
+      throw new PlanError('--reuse needs distinct, independent producers with outputs');
+    }
+    const root = ensureWorktree(project, id, true);
+    restored.set(id, reuseDelivery(project, t, root));
+  }
+  return restored;
+}
+
+export async function runPlan(plan, { project, maxParallel, onLine = console.error, reuse = [] } = {}) {
   const requested = maxParallel === undefined ? plan.maxParallel : parallelLimit(maxParallel, 'maxParallel');
   // Usage is available only on completion. With a budget, never start a second job blind.
   const limit = plan.tokenBudget ? 1 : requested;
   let spent = 0, budgetStop = '';
-  const results = new Map();
-  const pending = new Map(plan.tasks.map((t) => [t.id, t]));
+  const results = restore(plan, project, reuse);
+  const pending = new Map(plan.tasks.filter(t => !results.has(t.id)).map((t) => [t.id, t]));
   const running = new Map();
   const stoppedAgents = new Set();
   const ok = (id) => results.get(id)?.code === 0 && results.get(id)?.status === 'DONE';
@@ -223,7 +270,7 @@ export async function runPlan(plan, { project, maxParallel, onLine = console.err
         continue;
       }
       onLine(`[${new Date().toISOString().slice(11, 19)}] start ${id} (${t.agent} ${t.model || 'default'} ${t.access})`);
-      running.set(id, runOne(project, t, onLine).then((r) => {
+      running.set(id, runOne(project, t, onLine, results.get(t.from)).then((r) => {
         if (r.code === 3) stoppedAgents.add(t.agent);
         if (plan.tokenBudget) {
           const total = r.tokens?.total;
@@ -258,65 +305,6 @@ function projectFor(planPath) {
   return path.basename(dir) === '.usta' ? path.dirname(dir) : process.cwd();
 }
 
-// Keep one independent verdict per run. Worker text is never evidence of acceptance.
-const categories = ['implementation', 'ui', 'test', 'review', 'research', 'fix'];
-
-function checkCategory(kind) {
-  if (!categories.includes(kind)) throw new PlanError(`kind must be one of ${categories.join(', ')}`);
-}
-
-function sample(project, id) {
-  const file = path.join(project, '.usta', 'runs', id, 'meta.json');
-  const m = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!['codex', 'agy'].includes(m.agent) || !['read', 'write'].includes(m.access) ||
-      !Number.isFinite(Date.parse(m.when)) || (m.model != null && !/^[\w./:-]{1,120}$/.test(m.model))) {
-    throw new PlanError('invalid run metadata');
-  }
-  return m;
-}
-
-export function record(project, id, kind, outcome) {
-  checkCategory(kind);
-  if (!/^[a-zA-Z0-9_.-]+$/.test(id) || /\.$/.test(id) || !['pass', 'fail'].includes(outcome)) {
-    throw new PlanError('expected --record <run-id> <kind> pass|fail');
-  }
-  const m = sample(project, id);
-  if (m.quota || m.code === 3 || m.resumed || m.timedOut) throw new PlanError('exclude interrupted, resumed and quota runs');
-  if (outcome === 'pass' && (m.code !== 0 || m.exit !== 0 || m.status !== 'DONE' || !m.gitChecked ||
-      (m.access === 'read' && m.changed !== 0))) throw new PlanError('run is ineligible for a pass');
-  const dir = path.join(project, '.usta', 'feedback');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ when: m.when, kind, outcome }), { flag: 'wx' });
-}
-
-export function history(project, kind, now = Date.now()) {
-  checkCategory(kind);
-  const dir = path.join(project, '.usta', 'feedback');
-  if (!fs.existsSync(dir)) return [];
-  const groups = new Map();
-  for (const file of fs.readdirSync(dir)) {
-    if (!/^[\w.-]+\.json$/.test(file)) continue;
-    try {
-      const v = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
-      if (v.kind !== kind || !['pass', 'fail'].includes(v.outcome)) continue;
-      const age = now - Date.parse(v.when);
-      if (!(age >= 0 && age <= 30 * 86400000)) continue;
-      const m = sample(project, file.slice(0, -5));
-      if (m.when !== v.when) continue;
-      const key = JSON.stringify([m.agent, m.model, m.access]);
-      if (!groups.has(key)) groups.set(key, { agent: m.agent, model: m.model || null, access: m.access, passed: 0, runs: 0, usage: [] });
-      const row = groups.get(key);
-      row.runs++;
-      if (v.outcome === 'pass') row.passed++;
-      if (Number.isSafeInteger(m.tokens?.total) && m.tokens.total > 0) row.usage.push(m.tokens.total);
-    } catch { /* missing or malformed local history cannot guide a decision */ }
-  }
-  return [...groups.values()].map(({ usage, ...row }) => ({
-    ...row, measured: usage.length,
-    meanTokens: usage.length ? Math.round(usage.reduce((a, b) => a + b, 0) / usage.length) : null,
-  })).sort((a, b) => b.runs - a.runs);
-}
-
 async function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === '--record' || argv[0] === '--history') {
@@ -330,7 +318,7 @@ async function main() {
   const get = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
   if (argv.includes('-h') || argv.includes('--help') || !get('--plan')) {
     console.log('fanout.mjs --record <run-id> <kind> pass|fail | --history <kind>');
-    console.log('usage: node fanout.mjs --plan <plan.json> [--max-parallel N] [--dry-run] [--json]');
+    console.log('usage: node fanout.mjs --plan <plan.json> [--max-parallel N] [--reuse id,id] [--dry-run] [--json]');
     process.exit(get('--plan') || argv.includes('-h') || argv.includes('--help') ? 0 : 64);
   }
   let plan;
@@ -342,11 +330,14 @@ async function main() {
   for (const t of plan.tasks) {
     if (!fs.existsSync(path.join(project, '.usta', 'runs', t.id, 'task.md'))) { console.error(`missing brief: .usta/runs/${t.id}/task.md`); process.exit(64); }
   }
+  const reuse = argv.includes('--reuse') ? (get('--reuse') || '').split(',') : [];
+  if (argv.filter(a => a === '--reuse').length > 1) throw new PlanError('use --reuse once with comma-separated ids');
   if (argv.includes('--dry-run')) {
-    plan.waves.forEach((w, i) => console.log(`wave ${i + 1}: ${w.map((t) => `${t.id}(${t.agent},${t.access}${t.worktree ? ',wt' : ''})`).join('  ')}`));
+    restore(plan, project, reuse);
+    plan.waves.forEach((w, i) => console.log(`wave ${i + 1}: ${w.map((t) => `${t.id}(${reuse.includes(t.id) ? 'reused,' : ''}${t.agent},${t.access}${t.worktree ? ',wt' : ''})`).join('  ')}`));
     return;
   }
-  const res = await runPlan(plan, { project });
+  const res = await runPlan(plan, { project, reuse });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   fs.writeFileSync(path.join(project, '.usta', `fanout-${stamp}.json`), JSON.stringify(res, null, 2));
   if (res.budget) console.error(`Reported tokens: ${res.budget.reported}/${res.budget.limit}. ${res.budget.stop || ''}`);
@@ -355,4 +346,4 @@ async function main() {
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) main();
+if (isMain) main().catch(e => { console.error(e.message); process.exitCode = 64; });

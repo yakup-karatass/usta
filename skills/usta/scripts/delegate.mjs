@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.3.0';
+export const VERSION = '2.4.0';
 const IS_WIN = process.platform === 'win32';
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
@@ -47,7 +47,8 @@ export const STATUS_RULE = 'The first line of your final message must be exactly
 export function parseStatus(statusLine) {
   const rest = String(statusLine || '').replace(/^\s*\**STATUS\**\s*[:\-\u2013\u2014]?\s*\**/i, '');
   const m = rest.match(/\b(DONE|COMPLETED?|PARTIAL|BLOCKED|ISSUES[_ ]FOUND|NO[_ ]ISSUES)\b/i);
-  if (!m) return 'UNKNOWN';
+  if (!m || /\b(?:not|never|isn't|wasn't)\s+(?:yet\s+|fully\s+)?$/i.test(rest.slice(0, m.index))) return 'UNKNOWN';
+  if (/^\s*(?:\||\/)\s*(?:DONE|PARTIAL|BLOCKED)\b/i.test(rest.slice(m.index + m[0].length))) return 'UNKNOWN';
   const word = m[1].toUpperCase();
   return /^(COMPLETE|ISSUES|NO)/.test(word) ? 'DONE' : word;
 }
@@ -168,6 +169,8 @@ export function buildArgs(o, paths) {
   if (mode === 'plan') prompt += ' Shell commands are refused in this mode: use only your file viewing and search tools, and answer in this one turn.';
   else if (o.allowCommands) {
     prompt += ` Only shell commands matching this regex are allowed; others are denied without asking: ${o.allowCommands}`;
+  } else {
+    prompt += ' No shell commands are allowed, including Bash. Use only built-in file reading and editing tools. Leave execution checks to the host and state what remains untested.';
   }
   const grants = [`read_file(${workDir})`, `read_file(${runDir})`];
   if (mode !== 'plan' && o.allowCommands) grants.push(`command(regex:${o.allowCommands})`);
@@ -328,6 +331,24 @@ export async function run(o) {
   const { args, settings } = buildArgs(o, p);
   const fullArgs = launchArgs(launcher, args);
   if (o.dryRun) return { dryRun: true, cmd: launcher.cmd, args: fullArgs, settings };
+  const lock = path.join(runDir, 'running.json');
+  const marker = JSON.stringify({ pid: process.pid, started: new Date().toISOString() });
+  try {
+    fs.writeFileSync(lock, marker, { flag: 'wx' });
+  } catch (e) {
+    if (e.code === 'EEXIST') throw new UsageError(`run already started. Inspect ${lock} and active workers before recovery`);
+    throw e;
+  }
+  try {
+    return await execute(o, p, launcher, fullArgs, settings);
+  } finally {
+    // Never remove another invocation's marker.
+    try { if (fs.readFileSync(lock, 'utf8') === marker) fs.unlinkSync(lock); } catch { /* inspect stale lock manually */ }
+  }
+}
+
+async function execute(o, p, launcher, fullArgs, settings) {
+  const { runDir, workDir } = p;
   if (settings) write(p.settingsFile, JSON.stringify(settings, null, 2));
 
   // Git refuses a repo owned by another OS account ("dubious ownership"; the Codex sandbox account can own .git).

@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { routeRequest } from './routing.mjs';
 import { launchArgs, resolveAgent, VERSION } from './delegate.mjs';
 
 const REGISTRY_MAX_DAYS = 7;
@@ -108,11 +109,22 @@ export function checks({ quick = false, cwd = process.cwd(), home = os.homedir()
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const json = process.argv.includes('--json');
-  const res = checks({ quick: process.argv.includes('--quick') });
-  if (json) console.log(JSON.stringify({ version: VERSION, platform: process.platform, checks: res }, null, 2));
+  const args = process.argv.slice(2);
+  if (args.includes('--help')) {
+    console.log('preflight.mjs [--json] [--quick | --route <kind> [--units N] [--author claude|codex|agy] [--codex-model slug] [--agy-model slug]]');
+    process.exit(0);
+  }
+  const res = checks({ quick: args.includes('--quick') });
+  let route;
+  if (args.includes('--route')) {
+    try { route = routeRequest(args, res, process.cwd()); }
+    catch (e) { console.error(e.message); process.exit(64); }
+  }
+  if (json) console.log(JSON.stringify({ version: VERSION, platform: process.platform, checks: res, route }, null, 2));
   else {
     console.log(`usta ${VERSION} on ${process.platform}`);
     for (const r of res) console.log(`${r.level.padEnd(4)} ${r.name.padEnd(7)} ${r.detail}`);
   }
-  process.exit(res.some((r) => r.level === 'FAIL') ? 1 : 0);
+  if (route && !json) console.log('route   ' + JSON.stringify(route));
+  process.exitCode = res.some((r) => r.level === 'FAIL') ? 1 : 0;
 }

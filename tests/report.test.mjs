@@ -429,3 +429,59 @@ test('missing runs directory warns and produces an empty report; bad CLI usage e
   assert.equal(bad.stdout, '');
   assert.match(bad.stderr, /usage: node report\.mjs/);
 });
+
+test('compact log extracts distinct failures with line numbers and keeps the original intact', t => {
+  const p = makeProject(t);
+  const log = path.join(p.root, 'test output.log');
+  const input = ['\x1b[31mFAIL Türkçe test\x1b[0m', 'Expected: 4, actual: 5',
+    ...Array(2400).fill('ok: another test'),
+    'ERROR API_KEY=private-value', 'ERROR API_KEY=private-value', '发生错误', 'token: also-private',
+    'passed 2400', 'failed 2'].join('\r\n');
+  fs.writeFileSync(log, input);
+  const r = p.cli(['--compact', log]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /1 \| FAIL Türkçe test/);
+  assert.match(r.stdout, /2 \| Expected: 4, actual: 5/);
+  assert.equal(r.stdout.match(/ERROR API_KEY=/g).length, 1);
+  assert.match(r.stdout, /发生错误/);
+  assert.doesNotMatch(r.stdout, /private|\x1b/);
+  assert.match(r.stdout, /2408 \| failed 2/);
+  assert.ok(r.stdout.length < input.length / 10);
+  assert.equal(fs.readFileSync(log, 'utf8'), input);
+});
+
+test('compact handles huge lines, empty logs and incompatible output options', t => {
+  const p = makeProject(t);
+  const log = path.join(p.root, 'log');
+  fs.writeFileSync(log, '🧰'.repeat(500000) + '\nlast line');
+  const result = p.cli(['--compact', log]);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /…\n2 \| last line/);
+  assert.ok(result.stdout.length < 600);
+  assert.doesNotMatch(result.stdout, /�/);
+  assert.equal(p.cli(['--compact', log, '--out', log]).status, 64);
+  fs.writeFileSync(log, '');
+  assert.match(p.cli(['--compact', log]).stdout, /0 of 0/);
+  assert.equal(p.cli(['--compact', p.root]).status, 64);
+});
+
+test('a stale success is not reported while a run is active', t => {
+  const p = makeProject(t);
+  const dir = p.addRun('retry', baseMeta(), 'STATUS: DONE');
+  fs.writeFileSync(path.join(dir, 'running.json'), '{}');
+  const r = p.cli(['--format', 'json'], p.projectDir);
+  assert.equal(r.status, 0);
+  assert.equal(JSON.parse(r.stdout).runs.length, 0);
+  assert.match(r.stderr, /active or interrupted/);
+});
+
+test('compact ignores passing test titles mentioning errors and keeps the real failure', t => {
+  const p = makeProject(t);
+  const file = path.join(p.root, 'tests.log');
+  const lines = Array.from({ length: 25 }, (_, i) => '✔ handles error ' + i);
+  fs.writeFileSync(file, [...lines, '✖ real failure', 'expected 5 got 9', ...Array(21).fill('tail')].join('\n'));
+  const r = p.cli(['--compact', file]);
+  assert.match(r.stdout, /real failure/);
+  assert.match(r.stdout, /expected 5 got 9/);
+  assert.doesNotMatch(r.stdout, /handles error/);
+});
