@@ -25,7 +25,7 @@ Binary lookup: `PATH`, `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows), or `~/.local/
 | Flag / command | Purpose |
 |---|---|
 | `agy -p "<prompt>"` | Headless run. stdout = answer, stderr = diagnostics. |
-| `--mode plan\|accept-edits` | Always pin mode (`plan` = read-only, refuses shell; `accept-edits` = writes). Headless may default to `auto`. Never use `--mode auto` or `--dangerously-skip-permissions`. |
+| `--mode plan\|accept-edits` | Always pin mode (`plan` = read-only, runs only granted shell commands; `accept-edits` = writes). Headless may default to `auto`. Never use `--mode auto` or `--dangerously-skip-permissions`. |
 | `--sandbox` | Restricts writes outside workspace (`EPERM`). Without it, granted commands run unsandboxed on the host. `delegate.mjs` enables it in write mode (`--no-sandbox` disables). |
 | `--settings <file.json>` | Session-only permission file (never persisted). `delegate.mjs` writes `agy-settings.json` into the run dir. |
 | `--conversation <id>` | Resume a stopped session (`delegate.mjs --resume <id>`). ID comes from `"conversation_id"` in JSON stdout (`meta.json`). |
@@ -38,7 +38,7 @@ Binary lookup: `PATH`, `%LOCALAPPDATA%\agy\bin\agy.exe` (Windows), or `~/.local/
 - Terms: run official unmodified `agy` only, never read or reuse OAuth tokens, send real agent tasks (not raw prompt-proxy calls), one user's account only.
 
 ## agy headless permission rules
-In `-p` mode, `agy` cannot ask for approval. Every ungranted tool call fails silently (exit 0, empty `.response`, populated `.denied_actions`). **One denied command ends the entire turn.**
+In `-p` mode, `agy` cannot ask for approval. Every ungranted tool call fails silently (exit 0, empty `.response`, populated `.denied_actions`). **One denied command ends the entire turn.** The session survives: `delegate.mjs` resumes it up to twice with the same grants, keeps the cut turns as `stdout.denied-N.log` / `stderr.denied-N.log` and records `recovered` in `meta.json`. Reported usage is cumulative per session.
 
 Pass grants in `--settings <file.json>`:
 ```json
@@ -80,3 +80,4 @@ Pass grants in `--settings <file.json>`:
 - **2026-12-20**: Unpinned shelf coordinates matched across agents only by luck — contracts must pin every shared number. In ROS, `ament_python` packages need `tests_require=['pytest']` or `colcon test` runs 0 tests; Claude must run `colcon test`.
 - **2026-12-21**: Cross-review caught 15 frontend + 5 backend real defects after both authors reported DONE with green tests; never skip the review loop.
 - **2026-12-21**: Added `--resume` (`codex exec resume` / `agy --conversation`) with `sessionId` in `meta.json`, `--allow-urls` (`read_url(domain)`) for research, and observed new `gemini-helium-{low..xhigh}` slugs in `agy models`.
+- **2026-12-31**: Three `agy` read runs in two projects came back empty because project instructions made it run `git status` first. `--mode plan` does honour `command(regex:...)` grants, so `delegate.mjs` now grants a strict read-only git list (`READ_ALLOW`) and resumes a denied turn. A narrated answer without a STATUS line after a denial is now BLOCKED.

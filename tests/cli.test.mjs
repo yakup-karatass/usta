@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { STATUS_RULE, VERSION } from '../skills/usta/scripts/delegate.mjs';
+import { READ_ALLOW, STATUS_RULE, VERSION } from '../skills/usta/scripts/delegate.mjs';
 import { initRepo, local, sandbox } from './helpers.mjs';
 
 const delegate = local('../skills/usta/scripts/delegate.mjs');
@@ -42,7 +42,7 @@ function project(t) {
     agent = 'codex', access = 'read', model = null, effort = null,
     status = 'DONE', code = 0, exit = 0, timedOut = false, quota = null,
     report = done, changes = [], gitChecked = true, asJson = false,
-    sessionId = null, resumed = null,
+    sessionId = null, resumed = null, recovered = null,
   } = {}) {
     assert.ifError(result.error);
     assert.equal(result.status, code, result.stderr + result.stdout);
@@ -59,6 +59,7 @@ function project(t) {
       agent, access, model, effort, version: VERSION, platform: process.platform,
       status, code, exit: timedOut ? meta.exit : exit, timedOut, quota: quota ? meta.quota : null,
       gitChecked, changed: changes.length, when: meta.when, minutes: meta.minutes, sessionId, resumed,
+      ...(recovered ? { recovered } : {}),
     });
     const statusLine = status === 'UNKNOWN' ? 'STATUS: (not stated)' : text.split('\n')[0];
     const summary = result.stdout.trimEnd();
@@ -97,7 +98,7 @@ function project(t) {
     return json(argv);
   }
 
-  return { root, work, run, artifact, invoke, check };
+  return { root, work, run, argv, artifact, invoke, check };
 }
 
 test('Codex defaults to read-only and resolves a relative run directory from the caller', t => {
@@ -228,7 +229,8 @@ for (const [access, mode] of [['read', 'plan'], ['write', 'accept-edits']]) {
       allow.push(`command(regex:${regex})`);
       assert.ok(args[1].includes(regex));
     } else {
-      assert.match(args[1], /Shell commands are refused/);
+      allow.push(`command(regex:${READ_ALLOW})`);
+      assert.match(args[1], /any other shell command ends your turn/);
       assert.ok(!args[1].includes(regex));
     }
     allow.push('read_url(a.com)', 'read_url(b.com)');
@@ -237,17 +239,57 @@ for (const [access, mode] of [['read', 'plan'], ['write', 'accept-edits']]) {
   });
 }
 
-test('agy empty response names denied actions and reports BLOCKED', t => {
+test('agy empty response without a session names denied actions and reports BLOCKED', t => {
   const p = project(t);
-  const envelope = { conversation_id: 'chat-42', response: '', denied_actions: [
+  const envelope = { response: '', denied_actions: [
     { display_name: 'Read config', action: 'read_file' }, { action: 'run_command' },
   ] };
   const result = p.invoke('agy', [], { FAKE_ENVELOPE: JSON.stringify(envelope) });
   p.check(result, {
-    agent: 'agy', status: 'BLOCKED', code: 2, sessionId: 'chat-42',
+    agent: 'agy', status: 'BLOCKED', code: 2,
     report: /^STATUS: BLOCKED\n.*empty answer.*Denied actions: Read config, run_command\./,
   });
   assert.deepEqual(json(p.artifact('stdout.log')), envelope);
+});
+
+const denial = { conversation_id: 'chat-42', response: '', denied_actions: [{ action: 'command', display_name: 'Bash' }] };
+const turnsOf = p => json(p.argv + '.turns');
+
+for (const [name, response] of [['empty', ''], ['narrated', 'I will start by checking git status.']]) {
+  test(`agy continues the same session after a denied tool ended an ${name} turn`, t => {
+    const p = project(t);
+    const first = { ...denial, response };
+    const result = p.invoke('agy', ['--model', 'model-a'], {
+      FAKE_ENVELOPES: JSON.stringify([first, { conversation_id: 'chat-42', response: done }]),
+    });
+    p.check(result, { agent: 'agy', model: 'model-a', sessionId: 'chat-42', recovered: { turns: 1, denied: ['Bash'] } });
+    const turns = turnsOf(p);
+    assert.equal(turns.length, 2);
+    assert.equal(turns[1][turns[1].indexOf('--conversation') + 1], 'chat-42');
+    assert.match(turns[1][1], /Bash/);
+    // Recovery never widens permissions.
+    const fixed = args => args.slice(2, 8);
+    assert.deepEqual(fixed(turns[1]), fixed(turns[0]));
+    assert.deepEqual(json(p.artifact('stdout.denied-1.log')), first);
+    assert.match(result.stdout, /recovered/);
+  });
+}
+
+test('agy recovery stops after two extra turns and reports BLOCKED', t => {
+  const p = project(t);
+  const result = p.invoke('agy', [], { FAKE_ENVELOPES: JSON.stringify([denial, denial, denial, { response: done }]) });
+  p.check(result, {
+    agent: 'agy', status: 'BLOCKED', code: 2, sessionId: 'chat-42', recovered: { turns: 2, denied: ['Bash'] },
+    report: /^STATUS: BLOCKED\n.*Denied actions: Bash\./,
+  });
+  assert.equal(turnsOf(p).length, 3);
+});
+
+test('agy does not spend another turn when a denied tool still led to a report', t => {
+  const p = project(t);
+  const result = p.invoke('agy', [], { FAKE_ENVELOPES: JSON.stringify([{ ...denial, response: done }]) });
+  p.check(result, { agent: 'agy', sessionId: 'chat-42' });
+  assert.equal(turnsOf(p).length, 1);
 });
 
 test('agy structured errors become a BLOCKED report', t => {
@@ -331,7 +373,7 @@ test('dry-run prints the agy launch plan without invoking it or changing any fil
   assert.equal(plan.cmd, process.execPath);
   assert.equal(plan.args[0], agy);
   assert.ok(plan.args.includes(p.artifact('agy-settings.json')));
-  assert.deepEqual(plan.settings.permissions.allow, [`read_file(${p.work})`, `read_file(${p.run})`]);
+  assert.deepEqual(plan.settings.permissions.allow, [`read_file(${p.work})`, `read_file(${p.run})`, `command(regex:${READ_ALLOW})`]);
   assert.deepEqual(snapshot(p.root), before);
 });
 
