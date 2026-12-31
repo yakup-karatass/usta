@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {
-  buildArgs, parseStatus, DEFAULT_ALLOW, detectQuota, extractSessionId, normaliseAgy, parseArgs,
+  buildArgs, parseStatus, DEFAULT_ALLOW, READ_ALLOW, detectQuota, extractSessionId, normaliseAgy, parseArgs,
   resolveAgent, summarise, UsageError,
 } from '../skills/usta/scripts/delegate.mjs';
 
@@ -88,6 +88,24 @@ test('agy write mode supports default, custom and disabled command grants', () =
   const pattern = new RegExp(DEFAULT_ALLOW.slice(4), 's');
   for (const cmd of ['npm.cmd test', 'node --test', 'node -e "1 +\n2"', 'git status', 'git diff --stat']) assert.match(cmd, pattern);
   for (const cmd of ['git push', 'git reset', 'node-other']) assert.doesNotMatch(cmd, pattern);
+});
+
+test('agy read mode grants git inspection and nothing that writes, chains or leaves the repository', () => {
+  const pattern = new RegExp(READ_ALLOW);
+  for (const cmd of ['git status', 'git status --short', 'git --no-pager log --oneline -5', 'git log -n 3 --stat',
+    'git diff HEAD~1 -- src/app.js', 'git show HEAD:src/a.js', 'git diff main..HEAD --name-only', 'git blame -w a.js',
+    'git ls-files', 'git rev-parse HEAD', 'git status --short; git log --oneline -3', 'git status && git diff']) assert.match(cmd, pattern);
+  for (const cmd of ['git push', 'git reset --hard', 'git diff --output=a.txt', 'git diff --no-index a /etc/passwd',
+    'git diff --ext-diff', 'git status; rm -rf .', 'git status && npm test', 'git log | sh', 'git log > a.txt', 'git status\nrm a',
+    'git show $(rm a)', 'git show `rm a`', 'git show //host/share', 'git diff a ../../b', 'git diff a C:/Users/b', 'git diff a sub/../../b', 'git diff a ~/b', 'git -c alias.x=!sh x', 'git status & del a',
+    'git branch -D main', 'node -e 1', '']) assert.doesNotMatch(cmd, pattern, cmd);
+});
+
+test('a narrated agy turn that a denial cut short is BLOCKED, a stated status is kept', () => {
+  const denied_actions = [{ display_name: 'Bash' }];
+  assert.match(normaliseAgy(JSON.stringify({ response: 'I will check git.', denied_actions })), /^STATUS: BLOCKED\n.*Bash.*\n\nI will check git\./s);
+  assert.equal(normaliseAgy(JSON.stringify({ response: 'STATUS: DONE\nok', denied_actions })), 'STATUS: DONE\nok');
+  assert.equal(normaliseAgy(JSON.stringify({ response: 'I will check git.' })), 'I will check git.');
 });
 
 test('normaliseAgy reads the last JSON line and preserves non-JSON reports', () => {

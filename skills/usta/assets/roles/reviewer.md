@@ -8,7 +8,7 @@ Perform an independent read-only review of another agent's changes against the c
 
 ## Rules
 - Read-only: do not modify, create, or delete any files.
-- Do not run test runners in read-only sandboxes (temp/cache writes fail and plan mode refuses shell); inspect code and tests directly.
+- Do not run test runners in read-only sandboxes (temp/cache writes fail and agy plan mode allows only plain read-only git commands); inspect code and tests directly.
 - Report at most 15 real defects. No style nits, formatting preferences, or speculative refactors.
 - Prioritize contract mismatches (types, error codes, shared numbers), logic bugs, edge cases, security/validation gaps, concurrency, and missing tests.
 - Check each new dependency, wrapper and configuration switch against the acceptance criteria. Flag unnecessary scope only when a simpler existing path preserves the tested behavior. Keep concrete simplifications separate from correctness blockers.

@@ -27,6 +27,18 @@ const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export const DEFAULT_ALLOW =
   '(?s)^(node|npm|npm\\.cmd|npx|npx\\.cmd|pnpm|pnpm\\.cmd|yarn|yarn\\.cmd|bun|deno|tsc|python|python3|py|pytest|uv|pip|cargo|go|dotnet|java|gradle|gradlew|\\./gradlew|\\.\\\\gradlew\\.bat|flutter|dart|make|cmake|ctest|git (status|diff|log|show|blame))( .*)?$';
 
+// Read-only git inspection for agy plan mode. Project instructions often ask for `git status` first, and without
+// a grant that one call ended the whole turn with an empty answer. Commands run on the host here, so flags are
+// listed one by one (no --output, --ext-diff, --no-index), paths cannot be absolute or contain `..`, and only
+// these same commands may be chained.
+const GIT_FLAG = '(--|-[0-9]+|-n[0-9]*|-U[0-9]+|-[spbwu]|--(max-count|abbrev)=[0-9]+|--(oneline|stat|shortstat|numstat|short|branch|porcelain|name-only|name-status|cached|staged|no-color|no-ext-diff|patch|graph|all|decorate|no-merges|reverse|follow|abbrev-commit|abbrev-ref|show-toplevel|others|exclude-standard))';
+const GIT_SEGMENT = '\\.?[A-Za-z0-9_][A-Za-z0-9_.@~^+-]*';
+const GIT_READ = `git( --no-pager)? (branch --show-current|(status|log|diff|show|blame|ls-files|rev-parse)( (${GIT_FLAG}|\\.|(\\./)?${GIT_SEGMENT}([/:]${GIT_SEGMENT})*/?))*)`;
+export const READ_ALLOW = `^${GIT_READ}( ?(;|&&) ?${GIT_READ})*$`;
+
+// Extra turns in the same session after a denied tool ended an agy turn without a report.
+const MAX_RECOVERY_TURNS = 2;
+
 /** The STATUS line of a report; accepts "STATUS: X", "**STATUS** X" and a "## STATUS" heading followed by text. */
 export function findStatusLine(text) {
   const lines = String(text || '').split(/\r?\n/);
@@ -166,14 +178,15 @@ export function buildArgs(o, paths) {
     return { args, settings: null };
   }
   const mode = o.access === 'write' ? 'accept-edits' : 'plan';
-  if (mode === 'plan') prompt += ' Shell commands are refused in this mode: use only your file viewing and search tools, and answer in this one turn.';
+  if (mode === 'plan') prompt += ' This run is read-only. Use your built-in file viewing and search tools. The only shell commands allowed are plain read-only git calls (git status, log, diff, show, blame, ls-files) with relative paths, no pipes and no redirects; any other shell command ends your turn, so never run tests, scripts, ls, cat or cd.';
   else if (o.allowCommands) {
     prompt += ` Only shell commands matching this regex are allowed; others are denied without asking: ${o.allowCommands}`;
   } else {
     prompt += ' No shell commands are allowed, including Bash. Use only built-in file reading and editing tools. Leave execution checks to the host and state what remains untested.';
   }
   const grants = [`read_file(${workDir})`, `read_file(${runDir})`];
-  if (mode !== 'plan' && o.allowCommands) grants.push(`command(regex:${o.allowCommands})`);
+  if (mode === 'plan') grants.push(`command(regex:${READ_ALLOW})`);
+  else if (o.allowCommands) grants.push(`command(regex:${o.allowCommands})`);
   // Web reading for research briefs: one read_url(<domain>) grant per domain (no wildcards).
   for (const d of (o.allowUrls || '').split(',').map((x) => x.trim()).filter(Boolean)) grants.push(`read_url(${d})`);
   const args = ['-p', o.resume ? `${resumePrompt(o, taskFile)} ${prompt.slice(prompt.indexOf('Stay inside'))}` : prompt,
@@ -248,12 +261,27 @@ function findGitTop(dir) {
   }
 }
 
+const agyEnvelope = (raw) => JSON.parse(raw.trim().split(/\r?\n/).filter(Boolean).pop() || '');
+const deniedNames = (j) => [...new Set((Array.isArray(j?.denied_actions) ? j.denied_actions : []).map((d) => d.display_name || d.action))];
+const statesStatus = (text) => parseStatus(findStatusLine(text)) !== 'UNKNOWN';
+
+/** Names of the denied tools when they ended an agy turn before it reported a status, else []. */
+export function deniedTurn(raw) {
+  try {
+    const j = agyEnvelope(raw);
+    return j.error || statesStatus(j.response) ? [] : deniedNames(j);
+  } catch { return []; }
+}
+
 export function normaliseAgy(raw) {
   try {
-    const j = JSON.parse(raw.trim().split(/\r?\n/).filter(Boolean).pop() || '');
-    if (j.response) return String(j.response);
+    const j = agyEnvelope(raw);
+    if (j.response) {
+      const cut = deniedTurn(raw);
+      return cut.length ? `STATUS: BLOCKED\nagy stopped before its report. Denied actions: ${cut.join(', ')}. Partial text:\n\n${j.response}` : String(j.response);
+    }
     if (j.error) return `STATUS: BLOCKED\nAGY ERROR: ${typeof j.error === 'string' ? j.error : JSON.stringify(j.error)}`;
-    const denied = (j.denied_actions || []).map((d) => d.display_name || d.action).join(', ');
+    const denied = deniedNames(j).join(', ');
     return `STATUS: BLOCKED\nagy returned an empty answer. Denied actions: ${denied || 'none'}.` +
       (denied ? ' Grant them (delegate --allow-commands, or a read_file dir) or switch access mode.' : '');
   } catch {
@@ -340,33 +368,20 @@ export async function run(o) {
     throw e;
   }
   try {
-    return await execute(o, p, launcher, fullArgs, settings);
+    return await execute(o, p, launcher, args, settings);
   } finally {
     // Never remove another invocation's marker.
     try { if (fs.readFileSync(lock, 'utf8') === marker) fs.unlinkSync(lock); } catch { /* inspect stale lock manually */ }
   }
 }
 
-async function execute(o, p, launcher, fullArgs, settings) {
-  const { runDir, workDir } = p;
-  if (settings) write(p.settingsFile, JSON.stringify(settings, null, 2));
-
-  // Git refuses a repo owned by another OS account ("dubious ownership"; the Codex sandbox account can own .git).
-  // Trust only this repo, only for this process tree.
-  const top = findGitTop(workDir);
-  if (top && !process.env.GIT_CONFIG_COUNT) {
-    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: top.replace(/\\/g, '/') });
-  }
-  const before = top ? gitSnapshot(top) : null;
-  if (before !== null) write(path.join(runDir, 'git-before.txt'), before.text);
-  fs.rmSync(p.report, { force: true }); // Never accept a stale report after failed cleanup.
-
-  const start = Date.now();
+// Run the agent once and wait for it, at most until `end` (ms since epoch). Logs hold the latest turn only.
+async function runTurn(p, launcher, args, end) {
   const out = fs.openSync(p.outLog, 'w');
   let child, err;
   try {
     err = fs.openSync(p.errLog, 'w');
-    child = spawn(launcher.cmd, fullArgs, { cwd: workDir, stdio: ['ignore', out, err],
+    child = spawn(launcher.cmd, launchArgs(launcher, args), { cwd: p.workDir, stdio: ['ignore', out, err],
       detached: !IS_WIN, windowsHide: true, windowsVerbatimArguments: !!launcher.viaCmd });
   } finally {
     fs.closeSync(out);
@@ -381,7 +396,7 @@ async function execute(o, p, launcher, fullArgs, settings) {
       // A denied kill may never produce an exit event. Leave time for the final artifacts.
       watchdog = setTimeout(() => { child.unref(); resolve(124); }, 3000);
       killTree(child);
-    }, o.timeoutMin * 60_000);
+    }, Math.max(end - Date.now(), 1));
     child.on('error', (e) => {
       if (timedOut) { child.unref(); resolve(124); return; }
       fs.appendFileSync(p.errLog, `spawn error: ${e.message}\n`);
@@ -391,6 +406,44 @@ async function execute(o, p, launcher, fullArgs, settings) {
   });
   clearTimeout(timer);
   clearTimeout(watchdog);
+  return { exitCode, timedOut, deadline };
+}
+
+async function execute(o, p, launcher, args, settings) {
+  const { runDir, workDir } = p;
+  if (settings) write(p.settingsFile, JSON.stringify(settings, null, 2));
+
+  // Git refuses a repo owned by another OS account ("dubious ownership"; the Codex sandbox account can own .git).
+  // Trust only this repo, only for this process tree.
+  const top = findGitTop(workDir);
+  if (top && !process.env.GIT_CONFIG_COUNT) {
+    Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'safe.directory', GIT_CONFIG_VALUE_0: top.replace(/\\/g, '/') });
+  }
+  const before = top ? gitSnapshot(top) : null;
+  if (before !== null) write(path.join(runDir, 'git-before.txt'), before.text);
+  fs.rmSync(p.report, { force: true }); // Never accept a stale report after failed cleanup.
+
+  const start = Date.now();
+  const end = start + o.timeoutMin * 60_000;
+  let { exitCode, timedOut, deadline } = await runTurn(p, launcher, args, end);
+
+  // One denied tool ends a headless agy turn, usually with an empty answer. The session is intact, so continue it
+  // with the same permissions and tell agy to work without that tool. All turns share the run's timeout.
+  const recovered = { turns: 0, denied: [] };
+  while (o.agent === 'agy' && exitCode === 0 && !timedOut && recovered.turns < MAX_RECOVERY_TURNS && Date.now() < end) {
+    const raw = fs.readFileSync(p.outLog, 'utf8');
+    const denied = deniedTurn(raw);
+    const session = extractSessionId('agy', raw, '');
+    if (!denied.length || !session) break;
+    recovered.turns++;
+    recovered.denied = [...new Set([...recovered.denied, ...denied])];
+    for (const [log, name] of [[p.outLog, 'stdout'], [p.errLog, 'stderr']]) {
+      fs.copyFileSync(log, path.join(runDir, `${name}.denied-${recovered.turns}.log`));
+    }
+    const message = `Your last turn ended without a report because this tool call was denied: ${denied.join(', ')}. It will be denied again, so do not repeat it. Continue the task in '${p.taskFile}' with the tools you are allowed to use. If a step is impossible without the denied call, skip it, name it in the report and finish the rest.`;
+    const next = buildArgs({ ...o, resume: session, message }, p);
+    ({ exitCode, timedOut, deadline } = await runTurn(p, launcher, next.args, end));
+  }
   const minutes = Math.round((Date.now() - start) / 6000) / 10;
 
   const stdout = fs.readFileSync(p.outLog, 'utf8');
@@ -436,7 +489,7 @@ async function execute(o, p, launcher, fullArgs, settings) {
   let code = timedOut ? 124 : quota ? 3 : exitCode !== 0 ? exitCode : status === 'BLOCKED' || status === 'UNKNOWN' ? 2 : 0;
 
   const meta = { version: VERSION, agent: o.agent, model: o.model || null, effort: o.effort || null, access: o.access, exit: exitCode,
-    code, status, timedOut, quota, sessionId, ...tokenField(o.agent, stdout, stderr), resumed: o.resume || null, minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
+    code, status, timedOut, quota, sessionId, ...tokenField(o.agent, stdout, stderr), resumed: o.resume || null, ...(recovered.turns ? { recovered } : {}), minutes, changed: changed.length, gitChecked, when: new Date(start).toISOString(), platform: process.platform };
   write(path.join(runDir, 'meta.json'), JSON.stringify(meta, null, 2));
 
   // One log line per run, in the project the agent worked on.
@@ -454,6 +507,7 @@ export function summarise(r) {
   const lines = [`[${r.agent}] code=${r.code} exit=${r.exit} timedOut=${r.timedOut} minutes=${r.minutes} access=${r.access} model=${r.model || 'default'} effort=${r.effort || 'default'}`,
     r.statusLine];
   if (r.tokens?.total) lines.push(`reported tokens: ${r.tokens.total}`);
+  if (r.recovered) lines.push(`recovered: ${r.recovered.turns} extra turn(s) after denied ${r.recovered.denied.join(', ')}; check the report for skipped steps`);
   if (r.quota) lines.push(`QUOTA/AUTH: ${r.quota} Stop using this agent for the session; tell the user.`);
   if (!r.gitChecked) lines.push('WARNING: no git snapshot, scope was NOT checked. Review changed files by hand.');
   if (r.sessionId && r.code !== 0) lines.push(`resume: add --resume ${r.sessionId} [--message "<what to do next>"] to continue this session`);

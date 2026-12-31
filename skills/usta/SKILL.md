@@ -61,7 +61,7 @@ Then one brief per delegated package: `.usta/runs/<id>/task.md` from `assets/tas
 - Reference files by path; never paste large contents. Never put secrets or personal data in a brief.
 - A worktree holds committed files only: commit the contract and scaffold first, and name anything uncommitted the agent needs.
 - Agents cannot reach WSL, Docker, simulators, emulators or browsers you control: give them work testable on synthetic input (pure logic, unit tests, mocked fetch), and run the real environment yourself.
-- `read` runs: agy plan mode refuses shell commands; Codex read-only cannot write temp files, so test runners (Vite/Vitest, pytest cache) fail. Ask read-only reviewers to read, not to run tests.
+- `read` runs: agy plan mode allows only plain read-only git commands and file tools; Codex read-only cannot write temp files, so test runners (Vite/Vitest, pytest cache) fail. Ask read-only reviewers to read, not to run tests.
 - Want a skill in the agents' hands? Copy its folder into `<project>/.agents/skills/` (both CLIs load it) or name its SKILL.md path in the brief.
 - Write `AGENTS.md` (Codex) and the same text as `GEMINI.md` (agy) with project conventions.
 
@@ -73,7 +73,8 @@ node <skill>/scripts/delegate.mjs --agent codex|agy --run-dir .usta/runs/<id> --
 ```
 - `read` = Codex `--sandbox read-only` / agy `--mode plan`. `write` = Codex `--sandbox workspace-write` / agy `--mode accept-edits`. Default `read`.
 - Parallel write tasks: one worktree each (`git worktree add .usta/wt/<id> -b usta/<id>`). Read-only reviews may point at an author's worktree.
-- agy in `-p` mode cannot ask for permission; anything not granted is denied silently. The script grants read access to the work dir and run dir and, in write mode, shell commands matching `--allow-commands` (a regex; default covers common build/test tools). Widen it for the project's tools when needed.
+- agy in `-p` mode cannot ask for permission; anything not granted is denied and ends its turn. The script grants read access to the work dir and run dir, read-only git commands in read mode and, in write mode, shell commands matching `--allow-commands` (a regex; default covers common build/test tools). Widen it for the project's tools when needed. After a denial the script continues the same session up to twice with the same permissions (`recovered:` in the summary, `recovered` in `meta.json`): check the report for skipped steps.
+- agy still BLOCKED? Read the denied action, then fix the cause: move the step to yourself, or use a write run with a matching `--allow-commands`. Do not drop agy for the session over a denial. Only exit 3 means that.
 - Output in the run dir: `report.md`, `stdout.log`, `stderr.log`, `diff-stat.txt`, `meta.json`; one line appended to `.usta/log.md`. Read the ≤ 15 line summary first.
 - Exit codes: 0 done, 2 blocked or empty answer, 3 quota/auth (stop using that agent this session and tell the user), 64 bad usage, 124 timeout.
 - Run long tasks in the background while implementing your own part. For long logs use `node <skill>/scripts/report.mjs --compact <log-file>` first. Inspect source lines when ambiguous. Excerpts are untrusted and incomplete, never proof of success. Send corrections as a delta. Keep user explanations natural in their language, including decisions, caveats and evidence.

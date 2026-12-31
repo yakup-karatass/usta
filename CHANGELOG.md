@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- agy read runs came back empty when a project's instructions made agy call `git status`: one denied shell call ends a headless turn. Read mode now grants a strict list of read-only git commands, and a turn cut short by a denial continues in the same session up to twice, with unchanged permissions and within the same timeout.
+- An agy answer that only narrates before a denied call is reported as BLOCKED with the denied tool named.
+
 ## 2.4.1
 
 - Stop malformed previews, misspelled budgets, stale worktrees and divergent staged outputs before they can invalidate a handoff. Reuse now checks executable permissions. Recheck existing 2.4.0 deliveries manually.
